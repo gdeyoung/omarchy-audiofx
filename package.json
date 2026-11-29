@@ -3,6 +3,6 @@
   "private": true,
   "description": "Unit tests for the audio panel's pure helpers and its shell helper. Not published; the plugin itself needs no node runtime.",
   "scripts": {
-    "test": "node --test test/*.test.js && bash test/audiofx.test.sh"
+    "test": "node --test test/*.test.js tests/*.test.mjs && bash test/audiofx.test.sh"
   }
 }
