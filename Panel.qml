@@ -8,6 +8,7 @@ import qs.Ui
 import qs.Commons
 import "Model.js" as Model
 import "Copy.js" as Copy
+import "Probe.js" as Probe
 
 Panel {
   id: root
@@ -587,7 +588,7 @@ Panel {
 
   function runNextHelper() {
     if (helperQueueProc.running || helperQueue.length === 0) return
-    helperQueueProc.command = [helperPath].concat(helperQueue[0])
+    helperQueueProc.command = Probe.wrap(Probe.DEADLINE_MS.helper, [helperPath].concat(helperQueue[0]))
     helperQueue = helperQueue.slice(1)
     helperQueueProc.running = true
   }
@@ -769,9 +770,57 @@ Panel {
     return ""
   }
 
+  // ---- Probe lifecycle (v0.5.1) ------------------------------------------------
+  // Every one-shot command runs under a hard deadline (Probe.js). Last exit
+  // code per command: 0 = clean, 124/137 = the run hit its deadline. A run
+  // that did not exit cleanly leaves the previous state in place (its JSON
+  // is incomplete and rejected by the parsers), and `running` clears on
+  // process death, so the timer or queue that started it simply runs again.
+  property int availabilityProbeExit: -1
+  property int volumeSinkProbeExit: -1
+  property int disabledProbeExit: -1
+  property int deviceProbeExit: -1
+  property int pinsProbeExit: -1
+  property int streamsProbeExit: -1
+  property int queueProbeExit: -1
+  property int fxStatusProbeExit: -1
+  property int fxApplyProbeExit: -1
+  property int fxRulesProbeExit: -1
+  property int doctorProbeExit: -1
+  property int docsProbeExit: -1
+  // The deadline behind the help view's "hit its limit" line, and the two
+  // strings that view shows for a run: the Run button's label, and the line
+  // under it when the last audit was killed ("" when there is nothing to say).
+  readonly property int doctorProbeDeadlineMs: Probe.DEADLINE_MS.doctor
+  readonly property string doctorRunLabel: doctorRunning ? "Running…" : (doctor ? "Run again" : "Run diagnostics")
+  readonly property string doctorDeadlineNotice: (doctorProbeExit === 124 || doctorProbeExit === 137)
+    ? "Diagnostics hit their " + (doctorProbeDeadlineMs / 1000) + " s limit — the audio tree is not answering. Run again."
+    : ""
+  property int probeFailures: 0      // non-zero exits since load
+  property int probeDeadlines: 0     // of those, runs killed at their deadline
+
+  function noteProbeExit(which: string, code: int) {
+    if (which === "availability") root.availabilityProbeExit = code
+    else if (which === "volumeSink") root.volumeSinkProbeExit = code
+    else if (which === "disabled") root.disabledProbeExit = code
+    else if (which === "device") root.deviceProbeExit = code
+    else if (which === "pins") root.pinsProbeExit = code
+    else if (which === "streams") root.streamsProbeExit = code
+    else if (which === "queue") root.queueProbeExit = code
+    else if (which === "fxStatus") root.fxStatusProbeExit = code
+    else if (which === "fxApply") root.fxApplyProbeExit = code
+    else if (which === "fxRules") root.fxRulesProbeExit = code
+    else if (which === "doctor") root.doctorProbeExit = code
+    else if (which === "docs") root.docsProbeExit = code
+    if (code !== 0) root.probeFailures++
+    if (code === 124 || code === 137) root.probeDeadlines++
+  }
+
+  // Every command starts under Probe.js's deadline: a stalled helper is
+  // terminated — with all of its descendants — and the next tick retries.
   Process {
     id: fxStatusProc
-    command: [root.helperPath, "fx-status"]
+    command: Probe.wrap(Probe.DEADLINE_MS.fxStatus, [root.helperPath, "fx-status"])
     stdout: StdioCollector {
       waitForEnd: true
       onStreamFinished: {
@@ -780,16 +829,23 @@ Panel {
         root.fxApplying = false
       }
     }
-    onExited: function(code, status) { if (code !== 0) root.noteHelperExit(code) }
+    // fxApplying also clears here: a status run killed at its deadline still
+    // closes its stream, but the exit is the one event that always fires.
+    onExited: function(code, status) {
+      root.fxApplying = false
+      if (code !== 0) root.noteHelperExit(code)
+      root.noteProbeExit("fxStatus", code)
+    }
   }
 
   Process {
     id: fxApplyProc
     property string presetJson: ""
-    command: [root.helperPath, "fx-apply", presetJson]
+    command: Probe.wrap(Probe.DEADLINE_MS.fxApply, [root.helperPath, "fx-apply", presetJson])
     stdout: StdioCollector { waitForEnd: true }
     onExited: function(code, status) {
       if (code !== 0) root.noteHelperExit(code)
+      root.noteProbeExit("fxApply", code)
       root.fxRefresh()
       root.resolveVolumeSink()
     }
@@ -799,11 +855,12 @@ Panel {
     id: fxRulesProc
     property string modeArg: "system"
     property string excludedJson: "[]"
-    command: [root.helperPath, "fx-rules", modeArg, excludedJson]
+    command: Probe.wrap(Probe.DEADLINE_MS.fxRules, [root.helperPath, "fx-rules", modeArg, excludedJson])
     stdout: StdioCollector { waitForEnd: true }
     onExited: function(code, status) {
       root.fxRulesBusy = false
       if (code !== 0) root.noteHelperExit(code)
+      root.noteProbeExit("fxRules", code)
       root.fxRefresh()
       root.resolveVolumeSink()
     }
@@ -898,14 +955,14 @@ Panel {
     if (!node || !node.name || deviceProc.running) return
     var label = nodeLabel(node)
     disabledDevices = disabledDevices.concat([{ name: String(node.name), kind: kind, label: label }])
-    deviceProc.command = [helperPath, "disable", String(node.name), kind, label]
+    deviceProc.command = Probe.wrap(Probe.DEADLINE_MS.device, [helperPath, "disable", String(node.name), kind, label])
     deviceProc.running = true
   }
 
   function enableDevice(entry) {
     if (!entry || !entry.name || deviceProc.running) return
     disabledDevices = disabledDevices.filter(function(d) { return d.name !== entry.name })
-    deviceProc.command = [helperPath, "enable", entry.name]
+    deviceProc.command = Probe.wrap(Probe.DEADLINE_MS.device, [helperPath, "enable", entry.name])
     deviceProc.running = true
   }
 
@@ -1092,20 +1149,22 @@ Panel {
 
   Process {
     id: sinkAvailabilityProc
-    command: ["omarchy-audio-sink-availability"]
+    command: Probe.wrap(Probe.DEADLINE_MS.availability, ["omarchy-audio-sink-availability"])
     stdout: StdioCollector {
       waitForEnd: true
       onStreamFinished: root.updateSinkAvailability(text)
     }
+    onExited: function(code, status) { root.noteProbeExit("availability", code) }
   }
 
   Process {
     id: volumeSinkProc
-    command: ["omarchy-audio-output-sink"]
+    command: Probe.wrap(Probe.DEADLINE_MS.volumeSink, ["omarchy-audio-output-sink"])
     stdout: StdioCollector {
       waitForEnd: true
       onStreamFinished: root.volumeSinkName = String(text).trim()
     }
+    onExited: function(code, status) { root.noteProbeExit("volumeSink", code) }
   }
 
   Timer {
@@ -1132,48 +1191,57 @@ Panel {
 
   Process {
     id: doctorProc
-    command: [root.helperPath, "fx-doctor"]
+    command: Probe.wrap(Probe.DEADLINE_MS.doctor, [root.helperPath, "fx-doctor"])
     stdout: StdioCollector {
       onStreamFinished: {
         root.doctor = Model.parseDoctor(text)
         root.doctorRunning = false
       }
     }
+    // doctorRunning also clears here; see fxStatusProc.
+    onExited: function(code, status) {
+      root.doctorRunning = false
+      root.noteProbeExit("doctor", code)
+    }
   }
 
   function runDoctor() {
     root.doctor = null
     root.doctorRunning = true
+    root.doctorProbeExit = -1
     doctorProc.running = true
   }
 
   Process {
     id: openDocsProc
-    command: ["sh", "-c", "exec xdg-open \"$1\"", "sh", "https://github.com/gdeyoung/audiofx-engine#troubleshooting"]
+    command: Probe.wrap(Probe.DEADLINE_MS.docs, ["sh", "-c", "exec xdg-open \"$1\"", "sh", "https://github.com/gdeyoung/audiofx-engine#troubleshooting"])
+    onExited: function(code, status) { root.noteProbeExit("docs", code) }
   }
 
   readonly property var doctorResult: doctor
 
   Process {
     id: disabledListProc
-    command: [root.helperPath, "list-disabled"]
+    command: Probe.wrap(Probe.DEADLINE_MS.helper, [root.helperPath, "list-disabled"])
     stdout: StdioCollector {
       waitForEnd: true
       onStreamFinished: root.disabledDevices = Model.parseDisabledDevices(text)
     }
+    onExited: function(code, status) { root.noteProbeExit("disabled", code) }
   }
 
   Process {
     id: deviceProc
     onExited: function(exitCode) {
       root.noteHelperExit(exitCode)
+      root.noteProbeExit("device", exitCode)
       root.refreshHelperState()
     }
   }
 
   Process {
     id: pinsProc
-    command: [root.helperPath, "list-pins"]
+    command: Probe.wrap(Probe.DEADLINE_MS.helper, [root.helperPath, "list-pins"])
     onRunningChanged: if (!running && root.pinsStale) {
       root.pinsStale = false
       Qt.callLater(function() { pinsProc.running = true })
@@ -1182,11 +1250,15 @@ Panel {
       waitForEnd: true
       onStreamFinished: root.pins = Model.parsePins(text)
     }
+    onExited: function(code, status) { root.noteProbeExit("pins", code) }
   }
 
   Process {
     id: helperQueueProc
-    onExited: function(exitCode) { root.noteHelperExit(exitCode) }
+    onExited: function(exitCode) {
+      root.noteHelperExit(exitCode)
+      root.noteProbeExit("queue", exitCode)
+    }
     // runningChanged fires both when a command exits and when it fails to
     // start (exited does not fire then), so the queue never stalls.
     onRunningChanged: if (!running) {
@@ -1207,7 +1279,7 @@ Panel {
 
   Process {
     id: streamsProc
-    command: [root.helperPath, "list-streams"]
+    command: Probe.wrap(Probe.DEADLINE_MS.helper, [root.helperPath, "list-streams"])
     onRunningChanged: if (!running && root.streamsStale) {
       root.streamsStale = false
       Qt.callLater(function() { streamsProc.running = true })
@@ -1216,6 +1288,7 @@ Panel {
       waitForEnd: true
       onStreamFinished: root.streamInfo = Model.parseStreams(text)
     }
+    onExited: function(code, status) { root.noteProbeExit("streams", code) }
   }
 
   // Re-read the metadata shortly after routing so the panel reflects what
@@ -2998,9 +3071,10 @@ Panel {
       color: doctorRunMouse.containsMouse ? root.selectedFill : root.hoverFill
 
       Text {
+        id: doctorRunLabel
         anchors.centerIn: parent
         textFormat: Text.PlainText
-        text: root.doctorRunning ? "Running…" : (root.doctor ? "Run again" : "Run diagnostics")
+        text: root.doctorRunLabel
         color: root.accent
         font.family: root.barFontFamily
         font.pixelSize: root.fontBody
@@ -3014,6 +3088,19 @@ Panel {
         cursorShape: Qt.PointingHandCursor
         onClicked: root.runDoctor()
       }
+    }
+
+    // probe-died state: the audit was killed at its deadline (124, or 137
+    // after a KILL) and printed no result. The button is back, but say why
+    // there is nothing under it. Styled after the button's own label.
+    Text {
+      visible: text !== ""
+      width: parent.width
+      wrapMode: Text.WordWrap
+      textFormat: Text.PlainText
+      text: root.doctorDeadlineNotice
+      color: doctorRunLabel.color
+      font: doctorRunLabel.font
     }
 
     // ---- Results ----

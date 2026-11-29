@@ -53,6 +53,10 @@ pickers, the per-app mixer, keyboard navigation — and it adds:
 Changing the default output also leaves apps you routed or pinned where they
 are, instead of moving every stream to the new default.
 
+### What's new
+
+- **v0.5.1** — Every command the panel starts now has a hard deadline. Each one-shot run starts under `timeout(1)` (`Probe.js`: 2 s for the sink-availability and volume-sink reads, 3 s for the effects status, 5 s for the helper's list / route / pin calls, the routing-rules change, the docs link and the clipboard copy, 8 s for a card profile switch, 10 s for the diagnostics audit, 20 s for an effects apply — the engine's own sink wait is 10 s), so a stalled helper is terminated together with all of its descendants and the next tick or click retries; a run that hit its deadline keeps the previous state instead of applying partial JSON. The busy flags (`fxApplying`, `fxRulesBusy`, `doctorRunning`) clear when the process exits, not only when its output parses, so a killed run can never leave a spinner or a locked button, and the help view says when the last audit hit its limit instead of showing nothing. Each command's last exit code (124/137 = deadline hit) and the failure and deadline counters stay on the panel (`*ProbeExit`, `probeFailures`, `probeDeadlines`). Tests: `tests/deadline.test.mjs` (wrapper shape, a stalled helper killed with its descendants — also when parked in the routing lock's 30 s wait — the real commands inside their deadlines, no bare one-shot `Process` command left in the QML). From the marketplace review, #16029.
+
 ## Install
 
 ```bash
@@ -193,6 +197,7 @@ script the panel calls:
 | `jq` | parse the above |
 | `omarchy-audio-output-volume` | the volume-key step |
 | `~/.local/bin/audiofx` (engine) | status / apply preset / routing rules |
+| `timeout` | the hard deadline every one-shot command runs under (`Probe.js`) |
 
 ## Troubleshooting
 
@@ -228,8 +233,11 @@ the full state and exits 0. Details and the fault table:
 npm test
 ```
 
-Runs the `Model.js` unit tests with `node --test` and the helper tests, which
-drive `bin/audiofx` against stubbed `pactl`, `pw-metadata` and engine.
+Runs the `Model.js` unit tests with `node --test`, the probe-deadline tests
+(`tests/deadline.test.mjs`: the `timeout(1)` wrapper, a stalled helper killed
+with its descendants, no bare one-shot command left in the QML) and the helper
+tests, which drive `bin/audiofx` against stubbed `pactl`, `pw-metadata` and
+engine.
 
 The shell keeps a loaded plugin's QML cached; after editing, run
 `omarchy restart shell` to see changes.

@@ -8,9 +8,11 @@ function argv() {
     "sh"]
 }
 
-function run(proc, text) {
+// command is what to run: argv(), or that argv under a deadline — CopyRunner
+// wraps it in timeout(1) (Probe.js).
+function run(proc, text, command) {
   if (text === undefined || text === "") return
-  proc.command = argv()
+  proc.command = command || argv()
   proc.stdinData = Qt.btoa(unescape(encodeURIComponent(text))) + "\n"
   proc.running = true
 }
