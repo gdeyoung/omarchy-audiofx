@@ -251,7 +251,13 @@ case $cmd in
     ;;
 
   fx-status)
-    [[ -x $fx_engine ]] || { echo "[ERROR:] audiofx engine not found at $fx_engine" >&2; exit 1; }
+    # A missing engine is a state, not a failure: the same marker fx-doctor
+    # emits, exit 0, so the panel's first tick learns it instead of counting a
+    # helper failure on every refresh (v0.5.2).
+    if [[ ! -x $fx_engine ]]; then
+      echo '{"engine":"missing"}'
+      exit 0
+    fi
     exec "$fx_engine" status
     ;;
 

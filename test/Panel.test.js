@@ -36,3 +36,33 @@ test("the LOUD chip is clickable and wired to fxToggleLoud", () => {
   assert.match(panel, /id: loudChip/)
   assert.match(panel, /onClicked: root\.fxToggleLoud\(\)/)
 })
+
+// v0.5.2 — the engine is a system component the plugin does not install. The
+// panel used to render the EFFECTS section on a machine without it, with pills
+// that could only fail, and to log a helper failure on every status tick.
+test("the panel tracks engine presence, unknown until the first status tick", () => {
+  assert.match(panel, /property string fxEngine: "unknown"/)
+})
+
+test("fx-status carries the engine marker into fxEngine, never into fxStatus", () => {
+  const i = panel.indexOf("var s = root.fxParseStatus(text)")
+  assert.ok(i > 0)
+  const after = panel.slice(i, i + 400)
+  assert.match(after, /if \(s && s\.engine\) \{\s*root\.fxEngine = String\(s\.engine\)/)
+  assert.match(after, /else if \(s\) \{\s*root\.fxEngine = "ok"; root\.fxStatus = s/)
+})
+
+test("without the engine the EFFECTS section is a notice, not pills", () => {
+  assert.match(panel, /visible: root\.showFxSection && root\.fxEngine !== "missing"/)
+  assert.match(panel, /visible: root\.showFxSection && root\.fxEngine === "missing"/)
+  assert.match(panel, /Effects engine not installed/)
+})
+
+test("a preset cannot be applied while the engine is missing", () => {
+  const i = panel.indexOf("function fxApplyPreset(p) {")
+  assert.match(panel.slice(i, i + 120), /if \(fxApplying \|\| fxEngine === "missing"\) return/)
+})
+
+test("the help view offers the install steps as soon as the engine is known missing", () => {
+  assert.match(panel, /visible: root\.fxEngine === "missing" \|\| \(root\.doctor && root\.doctor\.engine === "missing"\)/)
+})
