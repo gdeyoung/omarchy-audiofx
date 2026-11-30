@@ -617,6 +617,9 @@ Panel {
   // engine's status command; the fx-* subcommands of bin/audiofx delegate
   // to the engine, so this file never references its install path.
   property var fxStatus: ({active: false, preset: {spatial: 0, bass: 0, night: 0, loud: 0}, target: "", mode: "system", excluded: []})
+  // "unknown" until the first status tick; "ok", or the helper's marker
+  // ("missing" / "unreachable") when the engine is not usable (v0.5.2).
+  property string fxEngine: "unknown"
   property bool fxApplying: false
   property string fxLastDimension: ""
   property bool fxRulesBusy: false
@@ -639,7 +642,7 @@ Panel {
   }
 
   function fxApplyPreset(p) {
-    if (fxApplying) return
+    if (fxApplying || fxEngine === "missing") return
     fxApplying = true
     fxApplyProc.presetJson = (p.spatial || p.bass || p.night || p.loud)
       ? JSON.stringify({spatial: p.spatial || 0, bass: p.bass || 0, night: p.night || 0, loud: p.loud || 0})
@@ -825,7 +828,12 @@ Panel {
       waitForEnd: true
       onStreamFinished: {
         var s = root.fxParseStatus(text)
-        if (s) root.fxStatus = s
+        // An engine marker is presence, not status: never let it become fxStatus.
+        if (s && s.engine) {
+          root.fxEngine = String(s.engine)
+        } else if (s) {
+          root.fxEngine = "ok"; root.fxStatus = s
+        }
         root.fxApplying = false
       }
     }
@@ -1885,7 +1893,7 @@ Panel {
             }
 
             Column {
-              visible: root.showFxSection
+              visible: root.showFxSection && root.fxEngine !== "missing"
               width: parent.width
               spacing: root.sp(10)
 
@@ -2074,6 +2082,31 @@ Panel {
                   font.family: root.barFontFamily
                   font.pixelSize: root.fontCaption
                 }
+              }
+            }
+
+            // ---- Audio FX without the engine: one line instead of dead pills ----
+            Column {
+              visible: root.showFxSection && root.fxEngine === "missing"
+              width: parent.width
+              spacing: root.sp(6)
+
+              SectionLabel {
+                icon: "\uf0d0"
+                text: "EFFECTS"
+                foreground: root.barForeground
+                fontFamily: root.barFontFamily
+              }
+
+              Text {
+                width: parent.width
+                wrapMode: Text.WordWrap
+                textFormat: Text.PlainText
+                text: "Effects engine not installed — presets would do nothing. Install steps: Help → Run diagnostics, or the README."
+                color: root.barForeground
+                opacity: 0.65
+                font.family: root.barFontFamily
+                font.pixelSize: root.fontCaption
               }
             }
 
@@ -3201,7 +3234,7 @@ Panel {
     // ---- Engine install helper (only when missing) ----
     Column {
       width: parent.width
-      visible: root.doctor && root.doctor.engine === "missing"
+      visible: root.fxEngine === "missing" || (root.doctor && root.doctor.engine === "missing")
       spacing: root.sp(6)
 
       SectionLabel {

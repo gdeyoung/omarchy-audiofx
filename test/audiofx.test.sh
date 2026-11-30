@@ -336,11 +336,15 @@ expect "fx-apply passes the preset through" \
 expect "fx-rules passes mode and list" \
   $'status\napply {"spatial":40,"bass":45,"night":35}\nrules apps ["Steam"]' "$(cat "$FIX/engine-calls.log")"
 
-# A missing engine: non-zero, a message on stderr, nothing on stdout.
+# A missing engine is a state, not a failure: fx-status says so on stdout with
+# exit 0 — the same marker fx-doctor emits — so the panel's first tick learns it
+# instead of logging a helper failure every refresh.
 export AUDIOFX_ENGINE=$work/bin/not-there
-"$helper" fx-status >/dev/null 2>&1; rc=$?
-expect "fx-status without an engine fails" "1" "$rc"
-expect "fx-status without an engine is silent" "" "$("$helper" fx-status 2>/dev/null)"
+out=$("$helper" fx-status 2>"$FIX/missing.err"); rc=$?
+expect "fx-status without an engine exits 0" "0" "$rc"
+expect "fx-status without an engine emits the marker" '{"engine":"missing"}' "$out"
+expect "fx-status without an engine is silent on stderr" "" "$(cat "$FIX/missing.err")"
+expect "fx-apply without an engine still fails" "1" "$("$helper" fx-apply off >/dev/null 2>&1; echo $?)"
 unset AUDIOFX_ENGINE
 
 (( failures == 0 )) && echo "all passed" || { echo "$failures failed"; exit 1; }
