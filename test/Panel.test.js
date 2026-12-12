@@ -1,6 +1,9 @@
 // Run with: npm test (node --test test/*.test.js)
-// Pins the Loud stage wiring in Panel.qml: the dimension must survive the
-// full round trip (chip -> fxSetAmount -> fxApplyPreset JSON -> slider).
+// Pins the effects block in Panel.qml. The loud stage still has to survive the
+// full round trip (switch -> fxSetAmount -> fxApplyPreset JSON -> the engine),
+// and since v0.6.0 the block has one on/off idiom: the pills. Loudness is a
+// switch on its own row, the slider's dimension is always named, and the mute
+// scopes and the bypass list say what they are.
 const test = require("node:test")
 const assert = require("node:assert/strict")
 const fs = require("node:fs")
@@ -38,15 +41,118 @@ test("fxToggleLoud exists and delegates through fxSetAmount", () => {
   assert.match(panel, /fxSetAmount\("loud", cur > 0 \? 0 : root\.fxLoudDefault\)/)
 })
 
-test("loud is a selectable strength dimension with a dB display", () => {
-  assert.match(panel, /if \(\(p\.loud \|\| 0\) > 0\) return "loud"/)
-  assert.match(panel, /if \(d === "loud"\) return "LOUDNESS"/)
-  assert.match(panel, /function fxDimensionValueText\(\)/)
+// v0.6.0 — the slider drives 3D, Bass or Night. Loudness has its own switch,
+// so it is never the dimension and nothing sticky remembers it.
+test("loudness is never the slider's dimension, and nothing sticky remembers one", () => {
+  assert.doesNotMatch(panel, /return "loud"/)
+  assert.doesNotMatch(panel, /LOUDNESS/)
+  assert.doesNotMatch(panel, /fxLastDimension/)
+  assert.match(panel, /property string fxChosenDimension: ""/)
+  assert.match(panel, /function fxDimension\(\)/)
+  assert.match(panel, /return Model\.fxDimension\(fxStatus\.preset, fxChosenDimension\)/)
+  assert.doesNotMatch(panel, /dB"\s*\n\s*return v \+ "%"/)   // no dB branch left in the value text
 })
 
-test("the LOUD chip is clickable and wired to fxToggleLoud", () => {
-  assert.match(panel, /id: loudChip/)
-  assert.match(panel, /onClicked: root\.fxToggleLoud\(\)/)
+test("the EFFECTS header has no ON badge: the pills are the on/off", () => {
+  assert.doesNotMatch(panel, /id: fxBadge/)
+  assert.doesNotMatch(panel, /text: "ON"\n/)
+  assert.match(panel, /text: "Applying…"/)
+})
+
+test("loudness is an AccentSwitch row, not a chip in the header", () => {
+  assert.doesNotMatch(panel, /id: loudChip/)
+  assert.doesNotMatch(panel, /LOUD \+/)
+  assert.match(panel, /id: fxLoudRow/)
+  assert.match(panel, /visible: root\.fxStatus\.active\s*\n\s*width: parent\.width\s*\n\s*implicitHeight: Math\.max\(fxLoudLabel\.implicitHeight, fxLoudSwitch\.implicitHeight\)/)
+  assert.match(panel, /text: "Loudness"/)
+  assert.match(panel, /text: Model\.fxLoudText\(root\.fxLoudAmount\(\)\)/)
+  assert.match(panel, /color: root\.fxLoudAmount\(\) > 0 \? root\.accent : Qt\.darker\(root\.barForeground, 1\.4\)/)
+  assert.match(panel, /id: fxLoudSwitch/)
+  assert.match(panel, /checked: root\.fxLoudAmount\(\) > 0/)
+  assert.match(panel, /onToggled: root\.fxToggleLoud\(\)/)
+})
+
+test("the strength slider has an explicit dimension chooser", () => {
+  assert.match(panel, /id: fxDimensionChooser/)
+  assert.match(panel, /visible: root\.fxDimensionChoices\(\)\.length >= 2/)
+  assert.match(panel, /choices: root\.fxDimensionChoices\(\)\.map\(function\(d\) \{ return \{ value: d\.id, label: d\.label \} \}\)/)
+  assert.match(panel, /selected: root\.fxDimension\(\)/)
+  assert.match(panel, /onPicked: function\(value\) \{ root\.fxChosenDimension = value \}/)
+  // A preset pick starts over: the new mix leads with its own dimension.
+  const pills = panel.slice(panel.indexOf("selected: root.fxActivePresetId()"), panel.indexOf("id: fxLoudRow"))
+  assert.match(pills, /root\.fxChosenDimension = ""/)
+  // While a preset applies, the strength stays put and is disabled, not hidden.
+  assert.match(panel, /visible: root\.fxStatus\.active && root\.fxDimension\(\) !== ""\s*\n\s*width: parent\.width\s*\n\s*spacing: root\.sp\(4\)\s*\n\s*enabled: !root\.fxApplying/)
+})
+
+// v0.6.0 — the mute scopes say what they mute.
+test("the header names its switch's scope: MUTE, or MUTED", () => {
+  assert.match(panel, /id: muteCaption/)
+  assert.match(panel, /text: root\.anyAudible \? "MUTE" : "MUTED"/)
+  assert.match(panel, /color: root\.anyAudible \? Qt\.darker\(root\.barForeground, 1\.4\) : root\.accent/)
+  assert.match(panel, /id: powerSwitch/)
+})
+
+test("OUTPUT and INPUT mute with a speaker glyph, not a second switch", () => {
+  assert.doesNotMatch(panel, /id: outputMuteSwitch/)
+  assert.doesNotMatch(panel, /id: inputMuteSwitch/)
+  assert.match(panel, /id: outputMuteGlyph/)
+  assert.match(panel, /text: root\.outputMuted \? "󰝟" : "󰕾"/)
+  assert.match(panel, /color: root\.outputMuted \? root\.accent : root\.barForeground/)
+  assert.match(panel, /id: inputMuteGlyph/)
+  assert.match(panel, /text: root\.inputMuted \? "󰝟" : "󰕾"/)
+  assert.match(panel, /color: root\.inputMuted \? root\.accent : root\.barForeground/)
+  // The tooltips still name the side.
+  assert.match(panel, /text: \(root\.outputMuted \? "Unmute " : "Mute "\) \+ "output"/)
+  assert.match(panel, /text: \(root\.inputMuted \? "Unmute " : "Mute "\) \+ "input"/)
+  // The glyph is small; the target is padded out to 22 units.
+  const glyph = panel.slice(panel.indexOf("id: outputMuteGlyph"), panel.indexOf("id: inputMuteGlyph"))
+  assert.match(glyph, /width: Math\.max\(parent\.width, Style\.space\(22\)\)/)
+  assert.match(glyph, /height: Math\.max\(parent\.height, Style\.space\(22\)\)/)
+  assert.match(glyph, /onClicked: root\.toggleOutputMute\(\)/)
+  // The settings switch for them says the same.
+  assert.match(panel, /label: "Output & input mute glyphs"/)
+  assert.doesNotMatch(panel, /mute switches/)
+})
+
+test("the input level meter lives in the INPUT header, and only there", () => {
+  const peaks = panel.match(/inputPeakMonitor\.peak/g) || []
+  assert.equal(peaks.length, 1, "one meter, not a second one under the slider")
+  assert.match(panel, /id: inputLevelMeter/)
+  assert.match(panel, /width: root\.sp\(48\)\s*\n\s*height: root\.sp\(4\)/)
+  assert.match(panel, /color: Util\.alpha\(root\.barForeground, 0\.18\)/)
+  assert.match(panel, /opacity: root\.inputMuted \? 0\.35 : 1\.0/)
+  assert.match(panel, /Behavior on width \{ NumberAnimation \{ duration: 70 \} \}/)
+  assert.match(panel, /text: "Input level"/)
+})
+
+test("the bypass list is a set of removable chips with a hint", () => {
+  assert.match(panel, /id: fxBypassFlow/)
+  assert.match(panel, /model: root\.fxStatus\.excluded \|\| \[\]/)
+  assert.match(panel, /text: bypassChip\.modelData \+ "  󰅖"/)
+  assert.match(panel, /color: bypassMouse\.containsMouse \? root\.hoverFill : Util\.alpha\(root\.barForeground, 0\.08\)/)
+  assert.match(panel, /border\.color: Util\.alpha\(root\.barForeground, 0\.25\)/)
+  assert.match(panel, /onClicked: root\.fxRemoveExcluded\(bypassChip\.modelData\)/)
+  assert.match(panel, /text: "Tap a chip to let that app through effects again\."/)
+  assert.match(panel, /text: "Nothing bypassed — tap a stream's FX chip below"/)
+  assert.doesNotMatch(panel, /Bypassed: /)
+})
+
+test("fxSetExcluded sends a given list to the engine in apps mode", () => {
+  const i = panel.indexOf("function fxSetExcluded(list) {")
+  assert.ok(i > 0)
+  const body = panel.slice(i, panel.indexOf("function fxRemoveExcluded", i))
+  assert.match(body, /fxRulesProc\.modeArg = "apps"/)
+  assert.match(body, /fxRulesProc\.excludedJson = JSON\.stringify\(list\)/)
+  assert.doesNotMatch(body, /Steam/, "the list goes out as given: no prefill")
+})
+
+test("the step hint says what it steps, at AA contrast", () => {
+  assert.doesNotMatch(panel, /text: "scroll · keys"/)
+  assert.match(panel, /text: "per scroll notch · key press"/)
+  const hint = panel.slice(panel.indexOf('id: footerStepLabel'), panel.indexOf("columns: 4"))
+  assert.match(hint, /color: Qt\.darker\(root\.barForeground, 1\.4\)/)
+  assert.doesNotMatch(hint, /opacity: 0\.4/)
 })
 
 // v0.5.2 — the engine is a system component the plugin does not install. The

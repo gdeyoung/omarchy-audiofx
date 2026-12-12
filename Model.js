@@ -242,6 +242,47 @@ function streamRepresentsPlayer(node, player, players, streams) {
   return streamRepresentsMprisPlayer(streamLabel(node, players, streams), playerLabel)
 }
 
+// --- the effects block (v0.6.0) -------------------------------------------------
+// Which strength dimension the slider drives. An explicit choice (the
+// dimension chooser) wins while it is still part of the mix; otherwise the
+// first non-zero effect of the running mix does. Loudness is never one of
+// them: it has its own switch, and it is orthogonal to the mix.
+function fxDimension(preset, chosen) {
+  if (!preset) return ""
+  if (chosen && chosen !== "loud" && (preset[chosen] || 0) > 0) return chosen
+  if ((preset.spatial || 0) > 0) return "spatial"
+  if ((preset.bass || 0) > 0) return "bass"
+  if ((preset.night || 0) > 0) return "night"
+  return ""
+}
+
+// Every non-zero dimension of the running mix, in a fixed order: exactly what
+// the dimension chooser offers.
+function fxDimensions(preset) {
+  var list = []
+  if (!preset) return list
+  if ((preset.spatial || 0) > 0) list.push({ id: "spatial", label: "3D" })
+  if ((preset.bass || 0) > 0) list.push({ id: "bass", label: "Bass" })
+  if ((preset.night || 0) > 0) list.push({ id: "night", label: "Night" })
+  return list
+}
+
+// The loudness read-out: dB while the loud stage is on, "off" when it is not.
+// 0-100 maps to 0..+6 dB at the limiter's input gain (engine contract).
+function fxLoudText(loud) {
+  var v = loud || 0
+  return v > 0 ? "+" + (v * 6 / 100).toFixed(1) + " dB" : "off"
+}
+
+// The bypass list without one app: what a bypass chip's click sends.
+function withoutExcluded(list, name) {
+  var out = []
+  var items = list || []
+  for (var i = 0; i < items.length; i++)
+    if (String(items[i]) !== String(name)) out.push(items[i])
+  return out
+}
+
 // Lines of "name<TAB>kind<TAB>label" from `audiofx list-disabled`.
 function parseDisabledDevices(raw) {
   var list = []
@@ -515,6 +556,10 @@ if (typeof module !== "undefined") {
     doctorFaultHint: doctorFaultHint,
     parseDoctor: parseDoctor,
     fontSizeScale: fontSizeScale,
-    isBluetooth: isBluetooth
+    isBluetooth: isBluetooth,
+    fxDimension: fxDimension,
+    fxDimensions: fxDimensions,
+    fxLoudText: fxLoudText,
+    withoutExcluded: withoutExcluded
   }
 }

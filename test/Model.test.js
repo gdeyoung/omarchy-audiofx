@@ -200,6 +200,51 @@ test("doctorFaultHint maps the engine's fault strings to short fixes", () => {
   assert.match(M.doctorFaultHint("something novel"), /journalctl/)
 })
 
+// --- the effects block (v0.6.0) -------------------------------------------------
+// The slider's dimension must always be named, and loudness is never one of
+// them: it has its own switch.
+test("fxDimension: the explicit choice wins while it is part of the mix", () => {
+  const movie = { spatial: 40, bass: 45, night: 35, loud: 0 }
+  assert.equal(M.fxDimension(movie, "bass"), "bass")
+  assert.equal(M.fxDimension(movie, "night"), "night")
+  assert.equal(M.fxDimension(movie, "spatial"), "spatial")
+  // A choice that is no longer in the mix falls back to the first effect.
+  assert.equal(M.fxDimension({ spatial: 40, bass: 0, night: 35, loud: 0 }, "bass"), "spatial")
+})
+
+test("fxDimension: the first non-zero effect drives the slider, never loudness", () => {
+  assert.equal(M.fxDimension({ spatial: 60, bass: 0, night: 0, loud: 0 }, ""), "spatial")
+  assert.equal(M.fxDimension({ spatial: 0, bass: 60, night: 0, loud: 0 }, ""), "bass")
+  assert.equal(M.fxDimension({ spatial: 0, bass: 0, night: 50, loud: 0 }, ""), "night")
+  // Loudness alone is not a slider dimension.
+  assert.equal(M.fxDimension({ spatial: 0, bass: 0, night: 0, loud: 100 }, ""), "")
+  assert.equal(M.fxDimension({ spatial: 40, bass: 0, night: 0, loud: 100 }, "loud"), "spatial")
+  assert.equal(M.fxDimension(null, ""), "")
+})
+
+test("fxDimensions lists every non-zero dimension in a fixed order", () => {
+  assert.deepEqual(M.fxDimensions({ spatial: 40, bass: 45, night: 35, loud: 100 }),
+    [{ id: "spatial", label: "3D" }, { id: "bass", label: "Bass" }, { id: "night", label: "Night" }])
+  assert.deepEqual(M.fxDimensions({ spatial: 0, bass: 45, night: 0, loud: 0 }), [{ id: "bass", label: "Bass" }])
+  // Loudness is not a chooser cell.
+  assert.deepEqual(M.fxDimensions({ spatial: 0, bass: 0, night: 0, loud: 100 }), [])
+  assert.deepEqual(M.fxDimensions(null), [])
+})
+
+test("fxLoudText reads dB while the loud stage is on, off when it is not", () => {
+  assert.equal(M.fxLoudText(100), "+6.0 dB")
+  assert.equal(M.fxLoudText(50), "+3.0 dB")
+  assert.equal(M.fxLoudText(0), "off")
+  assert.equal(M.fxLoudText(undefined), "off")
+})
+
+test("withoutExcluded takes one app out of the bypass list", () => {
+  assert.deepEqual(M.withoutExcluded(["Steam", "Discord"], "Steam"), ["Discord"])
+  assert.deepEqual(M.withoutExcluded(["Steam"], "Discord"), ["Steam"])
+  assert.deepEqual(M.withoutExcluded([], "Steam"), [])
+  assert.deepEqual(M.withoutExcluded(null, "Steam"), [])
+})
+
 test("availableDevices hides unplugged devices and keeps the current one first", () => {
   const a = { name: "alsa_out.speakers" }
   const b = { name: "alsa_out.headset" }

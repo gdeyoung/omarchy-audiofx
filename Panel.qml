@@ -622,7 +622,9 @@ Panel {
   // ("missing" / "unreachable") when the engine is not usable (v0.5.2).
   property string fxEngine: "unknown"
   property bool fxApplying: false
-  property string fxLastDimension: ""
+  // The dimension the strength slider drives, chosen explicitly in the
+  // dimension chooser. Empty means "whatever the running mix leads with".
+  property string fxChosenDimension: ""
   property bool fxRulesBusy: false
 
   readonly property var fxPresets: [
@@ -656,10 +658,14 @@ Panel {
   // the difference is clearly audible on these speakers (validated 2026-10-18).
   readonly property int fxLoudDefault: 100
 
+  // How loud the loud stage is set: 0-100 maps to 0..+6 dB (engine contract).
+  function fxLoudAmount() {
+    return (fxStatus.preset && fxStatus.preset.loud) || 0
+  }
+
   function fxToggleLoud() {
     if (fxApplying || !fxStatus.active) return
-    var cur = (fxStatus.preset && fxStatus.preset.loud) || 0
-    fxLastDimension = "loud"
+    var cur = fxLoudAmount()
     fxSetAmount("loud", cur > 0 ? 0 : root.fxLoudDefault)
   }
 
@@ -703,6 +709,30 @@ Panel {
     fxRulesProc.running = true
   }
 
+  // Sends a bypass list to the engine in apps mode: the launch fxSetMode
+  // does, with the given list and no prefill (v0.6.0). The bypass chips use
+  // it, so the last app on the list can be taken off it.
+  function fxSetExcluded(list) {
+    if (fxRulesBusy || !fxStatus.active) return
+    fxRulesBusy = true
+    // A fresh object: QML compares var properties by identity, so an
+    // in-place edit would not tell the panel what changed.
+    var next = Object.assign({}, fxStatus)
+    next.mode = "apps"
+    next.excluded = list
+    fxStatus = next
+    fxRulesProc.modeArg = "apps"
+    fxRulesProc.excludedJson = JSON.stringify(list)
+    fxRulesProc.running = true
+  }
+
+  // Takes one app out of the bypass list: that app plays through the
+  // effects again.
+  function fxRemoveExcluded(name) {
+    if (fxRulesBusy || !fxStatus.active || !name) return
+    fxSetExcluded(Model.withoutExcluded(fxStatus.excluded || [], name))
+  }
+
   // Compose from current state: change one effect's amount, keep the rest.
   function fxSetAmount(key, amount) {
     var next = {
@@ -723,17 +753,18 @@ Panel {
     }
   }
 
-  // Which strength dimension the slider drives. Explicit pill choice wins;
-  // otherwise the first non-zero effect of the active preset.
+  // Which strength dimension the slider drives. An explicit choice from the
+  // dimension chooser wins while it is still part of the mix; otherwise the
+  // first non-zero effect of the active preset drives it. Loudness is never
+  // one of them: it has its own switch (v0.6.0).
   function fxDimension() {
-    if (fxLastDimension !== "") return fxLastDimension
     if (!fxStatus.active) return ""
-    var p = fxStatus.preset
-    if ((p.spatial || 0) > 0) return "spatial"
-    if ((p.bass || 0) > 0) return "bass"
-    if ((p.night || 0) > 0) return "night"
-    if ((p.loud || 0) > 0) return "loud"
-    return ""
+    return Model.fxDimension(fxStatus.preset, fxChosenDimension)
+  }
+
+  // The dimensions the chooser offers: every non-zero effect of the mix.
+  function fxDimensionChoices() {
+    return Model.fxDimensions(fxStatus.preset)
   }
 
   function fxDimensionLabel() {
@@ -741,16 +772,12 @@ Panel {
     if (d === "spatial") return "3D STRENGTH"
     if (d === "bass") return "BASS"
     if (d === "night") return "NIGHT MODE"
-    if (d === "loud") return "LOUDNESS"
     return ""
   }
 
-  // Loud displays in dB (0..+6) rather than percent.
+  // The strength of the chosen dimension, in percent.
   function fxDimensionValueText() {
-    var v = fxDimensionValue()
-    if (fxDimension() === "loud")
-      return "+" + (v * 6 / 100).toFixed(1) + " dB"
-    return v + "%"
+    return fxDimensionValue() + "%"
   }
 
   function fxDimensionValue() {
@@ -1470,6 +1497,23 @@ Panel {
               }
             }
 
+            // Names what the switch beside it does, so it no longer reads as
+            // "audiofx on/off": MUTE while something is audible, MUTED once
+            // the switch is off. The three other mute controls each say
+            // which side they own.
+            Text {
+              id: muteCaption
+              anchors.right: powerSwitch.left
+              anchors.rightMargin: root.sp(8)
+              anchors.verticalCenter: parent.verticalCenter
+              textFormat: Text.PlainText
+              text: root.anyAudible ? "MUTE" : "MUTED"
+              color: root.anyAudible ? Qt.darker(root.barForeground, 1.4) : root.accent
+              font.family: root.barFontFamily
+              font.pixelSize: root.fontCaption
+              font.bold: true
+            }
+
             // Opens the help view in place of the panel content.
             Text {
               id: helpButton
@@ -1506,7 +1550,7 @@ Panel {
             // Opens the settings view in place of the panel content.
             Text {
               id: gearButton
-              anchors.right: powerSwitch.left
+              anchors.right: muteCaption.left
               anchors.rightMargin: root.sp(12)
               anchors.verticalCenter: parent.verticalCenter
               textFormat: Text.PlainText
@@ -1543,7 +1587,9 @@ Panel {
               anchors.left: heroIcon.right
               anchors.leftMargin: root.sp(14)
               anchors.right: parent.right
-              anchors.rightMargin: powerSwitch.width + gearButton.width + helpButton.width + root.sp(36)
+              // The trailing controls and their gaps: labels→help 6, help→gear 12,
+              // gear→caption 12, caption→switch 8, switch→edge 6.
+              anchors.rightMargin: powerSwitch.width + muteCaption.width + gearButton.width + helpButton.width + root.sp(44)
               anchors.verticalCenter: parent.verticalCenter
               spacing: root.sp(2)
 
@@ -1644,7 +1690,8 @@ Panel {
 
               Item {
                 width: parent.width
-                implicitHeight: Math.max(outputHeader.implicitHeight, outputPercent.implicitHeight)
+                implicitHeight: Math.max(outputHeader.implicitHeight, outputPercent.implicitHeight,
+                                          outputMuteGlyph.visible ? outputMuteGlyph.implicitHeight : 0)
 
                 SectionLabel {
                   id: outputHeader
@@ -1671,23 +1718,42 @@ Panel {
                   font.family: root.barFontFamily
                   font.pixelSize: root.fontCaption
                   font.bold: true
-                  anchors.right: outputMuteSwitch.visible ? outputMuteSwitch.left : parent.right
-                  anchors.rightMargin: root.sp(outputMuteSwitch.visible ? 8 : 6)
+                  anchors.right: outputMuteGlyph.visible ? outputMuteGlyph.left : parent.right
+                  anchors.rightMargin: root.sp(outputMuteGlyph.visible ? 8 : 6)
                   anchors.verticalCenter: parent.verticalCenter
                   opacity: root.outputMuted ? 0.5 : 1.0
                 }
 
-                // Mutes just this side; the header switch mutes both.
-                AccentSwitch {
-                  id: outputMuteSwitch
+                // Mutes just this side; the header switch mutes both. A speaker
+                // glyph, not a third switch: it reads as the same control as
+                // the stream rows' icons, and the accent marks "muted".
+                Text {
+                  id: outputMuteGlyph
                   visible: root.showSectionMutes && root.hasOutput
                   anchors.right: parent.right
                   anchors.verticalCenter: parent.verticalCenter
-                  checked: !root.outputMuted
-                  onToggled: root.toggleOutputMute()
+                  width: root.sp(22)
+                  horizontalAlignment: Text.AlignHCenter
+                  textFormat: Text.PlainText
+                  text: root.outputMuted ? "󰝟" : "󰕾"
+                  color: root.outputMuted ? root.accent : root.barForeground
+                  opacity: root.outputMuted ? 1.0 : 0.85
+                  font.family: root.barFontFamily
+                  font.pixelSize: root.fontTitle
+
+                  MouseArea {
+                    id: outputMuteMouse
+                    // The glyph is small; the target is padded to 22 units.
+                    anchors.centerIn: parent
+                    width: Math.max(parent.width, Style.space(22))
+                    height: Math.max(parent.height, Style.space(22))
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: root.toggleOutputMute()
+                  }
 
                   PanelToolTip {
-                    visible: outputMuteSwitch.containsMouse
+                    visible: outputMuteMouse.containsMouse
                     text: (root.outputMuted ? "Unmute " : "Mute ") + "output"
                     fontFamily: root.barFontFamily
                   }
@@ -1757,7 +1823,8 @@ Panel {
 
               Item {
                 width: parent.width
-                implicitHeight: Math.max(microphoneHeader.implicitHeight, microphonePercent.implicitHeight)
+                implicitHeight: Math.max(microphoneHeader.implicitHeight, microphonePercent.implicitHeight,
+                                          inputMuteGlyph.visible ? inputMuteGlyph.implicitHeight : 0)
 
                 SectionLabel {
                   id: microphoneHeader
@@ -1769,6 +1836,44 @@ Panel {
                   anchors.verticalCenter: parent.verticalCenter
                 }
 
+                // The input level, in the header beside the percent. It was a
+                // second accent bar under the slider, which read as another
+                // slider; here it is labelled and next to the number it
+                // belongs to.
+                Rectangle {
+                  id: inputLevelMeter
+                  visible: root.hasInput
+                  anchors.right: microphonePercent.left
+                  anchors.rightMargin: root.sp(8)
+                  anchors.verticalCenter: parent.verticalCenter
+                  width: root.sp(48)
+                  height: root.sp(4)
+                  radius: height / 2
+                  color: Util.alpha(root.barForeground, 0.18)
+                  opacity: root.inputMuted ? 0.35 : 1.0
+
+                  Rectangle {
+                    height: parent.height
+                    width: parent.width * Math.max(0, Math.min(1, inputPeakMonitor.peak))
+                    radius: height / 2
+                    color: root.accent
+                    Behavior on width { NumberAnimation { duration: 70 } }
+                  }
+
+                  MouseArea {
+                    id: inputLevelMouse
+                    anchors.fill: parent
+                    anchors.margins: -root.sp(4)
+                    hoverEnabled: true
+                  }
+
+                  PanelToolTip {
+                    visible: inputLevelMouse.containsMouse
+                    text: "Input level"
+                    fontFamily: root.barFontFamily
+                  }
+                }
+
                 Text {
                   id: microphonePercent
                   textFormat: Text.PlainText
@@ -1777,23 +1882,40 @@ Panel {
                   font.family: root.barFontFamily
                   font.pixelSize: root.fontCaption
                   font.bold: true
-                  anchors.right: inputMuteSwitch.visible ? inputMuteSwitch.left : parent.right
-                  anchors.rightMargin: root.sp(inputMuteSwitch.visible ? 8 : 6)
+                  anchors.right: inputMuteGlyph.visible ? inputMuteGlyph.left : parent.right
+                  anchors.rightMargin: root.sp(inputMuteGlyph.visible ? 8 : 6)
                   anchors.verticalCenter: parent.verticalCenter
                   opacity: root.inputMuted ? 0.5 : 1.0
                 }
 
                 // Mutes just this side; the header switch mutes both.
-                AccentSwitch {
-                  id: inputMuteSwitch
+                Text {
+                  id: inputMuteGlyph
                   visible: root.showSectionMutes && root.hasInput
                   anchors.right: parent.right
                   anchors.verticalCenter: parent.verticalCenter
-                  checked: !root.inputMuted
-                  onToggled: root.toggleInputMute()
+                  width: root.sp(22)
+                  horizontalAlignment: Text.AlignHCenter
+                  textFormat: Text.PlainText
+                  text: root.inputMuted ? "󰝟" : "󰕾"
+                  color: root.inputMuted ? root.accent : root.barForeground
+                  opacity: root.inputMuted ? 1.0 : 0.85
+                  font.family: root.barFontFamily
+                  font.pixelSize: root.fontTitle
+
+                  MouseArea {
+                    id: inputMuteMouse
+                    // The glyph is small; the target is padded to 22 units.
+                    anchors.centerIn: parent
+                    width: Math.max(parent.width, Style.space(22))
+                    height: Math.max(parent.height, Style.space(22))
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: root.toggleInputMute()
+                  }
 
                   PanelToolTip {
-                    visible: inputMuteSwitch.containsMouse
+                    visible: inputMuteMouse.containsMouse
                     text: (root.inputMuted ? "Unmute " : "Mute ") + "input"
                     fontFamily: root.barFontFamily
                   }
@@ -1804,49 +1926,29 @@ Panel {
                 id: inputSliderRow
                 visible: !!root.source
                 width: parent.width
-                height: inputControls.implicitHeight + (Style.spacing.controlGap * root.densityScale)
+                height: inputSlider.implicitHeight + (Style.spacing.controlGap * root.densityScale)
                 hasCursor: root.cursorActive && root.focusSection === "input" && root.selectedIndex === -1
                 onHasCursorChanged: if (hasCursor) root.ensureCursorVisible(inputSliderRow)
                 foreground: root.barForeground
                 outline: true
 
-                Column {
-                  id: inputControls
+                PanelSlider {
+                  id: inputSlider
+                  bar: root.bar
+                  fillColor: root.accent
+                  knobColor: root.accent
                   anchors.fill: parent
                   anchors.leftMargin: root.sp(6)
                   anchors.rightMargin: root.sp(6)
-                  spacing: root.sp(5)
+                  minimum: 0
+                  maximum: 1
+                  step: root.scrollStep / 100
+                  value: root.inputVolume
+                  opacity: root.inputMuted ? 0.5 : 1.0
+                  enabled: !!root.source
 
-                  PanelSlider {
-                    id: inputSlider
-                    bar: root.bar
-                    fillColor: root.accent
-                    knobColor: root.accent
-                    width: parent.width
-                    minimum: 0
-                    maximum: 1
-                    step: root.scrollStep / 100
-                    value: root.inputVolume
-                    opacity: root.inputMuted ? 0.5 : 1.0
-                    enabled: !!root.source
-
-                    onMoved: function(v) { root.setInputVolume(v) }
-                    onRightClicked: root.toggleInputMute()
-                  }
-
-                  Rectangle {
-                    width: parent.width
-                    height: Math.max(root.sp(5), (Style.spacing.xs * root.densityScale))
-                    color: Util.alpha(root.barForeground, 0.18)
-                    opacity: root.inputMuted ? 0.35 : 1.0
-
-                    Rectangle {
-                      height: parent.height
-                      width: parent.width * Math.max(0, Math.min(1, inputPeakMonitor.peak))
-                      color: root.accent
-                      Behavior on width { NumberAnimation { duration: 70 } }
-                    }
-                  }
+                  onMoved: function(v) { root.setInputVolume(v) }
+                  onRightClicked: root.toggleInputMute()
                 }
 
                 HoverHandler {
@@ -1915,7 +2017,7 @@ Panel {
 
               Item {
                 width: parent.width
-                implicitHeight: Math.max(fxSectionLabel.implicitHeight, fxBadge.implicitHeight)
+                implicitHeight: Math.max(fxSectionLabel.implicitHeight, fxStatusText.implicitHeight)
 
                 SectionLabel {
                   id: fxSectionLabel
@@ -1925,67 +2027,20 @@ Panel {
                   fontFamily: root.barFontFamily
                 }
 
+                // One on/off idiom for the effects: the pills below. The
+                // header only says what the panel is doing — "Applying…"
+                // while a preset goes in.
                 Text {
-                  id: fxBadge
-                  visible: root.fxStatus.active && !root.fxApplying
-                  anchors.right: parent.right
-                  anchors.rightMargin: root.sp(6)
-                  anchors.verticalCenter: parent.verticalCenter
-                  textFormat: Text.PlainText
-                  text: "ON"
-                  color: root.accent
-                  font.family: root.barFontFamily
-                  font.pixelSize: root.fontCaption
-                  font.bold: true
-                  font.letterSpacing: 1.2
-                }
-
-                Text {
+                  id: fxStatusText
                   visible: root.fxApplying
                   anchors.right: parent.right
                   anchors.rightMargin: root.sp(6)
                   anchors.verticalCenter: parent.verticalCenter
                   textFormat: Text.PlainText
-                  text: "…"
+                  text: "Applying…"
                   color: root.barForeground
                   font.family: root.barFontFamily
                   font.pixelSize: root.fontCaption
-                }
-
-                // LOUD: orthogonal to the pills — 120 Hz high-pass + limiter
-                // gain in the engine. Chip toggles MAX/off; the strength
-                // slider below fine-tunes it once selected.
-                CursorSurface {
-                  id: loudChip
-                  visible: root.fxStatus.active && !root.fxApplying
-                  anchors.right: fxBadge.visible ? fxBadge.left : parent.right
-                  anchors.rightMargin: root.sp(8)
-                  anchors.verticalCenter: parent.verticalCenter
-                  bordered: true
-                  foreground: root.barForeground
-                  implicitWidth: loudChipText.implicitWidth + root.sp(14)
-                  implicitHeight: loudChipText.implicitHeight + root.sp(8)
-
-                  MouseArea {
-                    anchors.fill: parent
-                    onClicked: root.fxToggleLoud()
-                  }
-
-                  Text {
-                    id: loudChipText
-                    anchors.centerIn: parent
-                    textFormat: Text.PlainText
-                    text: {
-                      var l = (root.fxStatus.preset && root.fxStatus.preset.loud) || 0
-                      return l > 0 ? ("LOUD +" + (l * 6 / 100).toFixed(1) + " dB") : "LOUD"
-                    }
-                    color: ((root.fxStatus.preset && root.fxStatus.preset.loud) || 0) > 0
-                           ? root.accent : root.barForeground
-                    font.family: root.barFontFamily
-                    font.pixelSize: root.fontCaption
-                    font.bold: true
-                    font.letterSpacing: 1.2
-                  }
                 }
               }
 
@@ -1998,38 +2053,111 @@ Panel {
                 selected: root.fxActivePresetId()
                 onPicked: function(value) {
                   if (root.fxApplying) return
+                  // A new mix leads with its own dimension again.
+                  root.fxChosenDimension = ""
                   for (var i = 0; i < root.fxPresets.length; i++)
                     if (root.fxPresets[i].id === value) { root.fxApplyPreset(root.fxPresets[i]); break }
                 }
               }
 
-              // Strength of the chosen effect; a pill picks the dimension,
-              // otherwise the first non-zero effect of the preset drives it.
+              // Loudness: orthogonal to the presets — 120 Hz high-pass +
+              // limiter gain in the engine. It has its own row and its own
+              // switch, so it is never mixed up with a preset or with the
+              // slider's dimension.
+              Item {
+                id: fxLoudRow
+                visible: root.fxStatus.active
+                width: parent.width
+                implicitHeight: Math.max(fxLoudLabel.implicitHeight, fxLoudSwitch.implicitHeight)
+                enabled: !root.fxApplying
+                opacity: root.fxApplying ? 0.5 : 1.0
+
+                Text {
+                  id: fxLoudLabel
+                  anchors.left: parent.left
+                  anchors.verticalCenter: parent.verticalCenter
+                  textFormat: Text.PlainText
+                  text: "Loudness"
+                  color: root.barForeground
+                  font.family: root.barFontFamily
+                  font.pixelSize: root.fontBody
+                }
+
+                Text {
+                  id: fxLoudValue
+                  anchors.right: fxLoudSwitch.left
+                  anchors.rightMargin: root.sp(8)
+                  anchors.verticalCenter: parent.verticalCenter
+                  textFormat: Text.PlainText
+                  text: Model.fxLoudText(root.fxLoudAmount())
+                  color: root.fxLoudAmount() > 0 ? root.accent : Qt.darker(root.barForeground, 1.4)
+                  font.family: root.barFontFamily
+                  font.pixelSize: root.fontCaption
+                  font.bold: true
+                }
+
+                AccentSwitch {
+                  id: fxLoudSwitch
+                  anchors.right: parent.right
+                  anchors.verticalCenter: parent.verticalCenter
+                  checked: root.fxLoudAmount() > 0
+                  onToggled: root.fxToggleLoud()
+                }
+              }
+
+              // Strength of the chosen effect. The dimension is always named:
+              // the chooser picks one when the mix has more than one, and the
+              // label says which one the slider drives.
               Column {
-                visible: root.fxStatus.active && !root.fxApplying && root.fxDimension() !== ""
+                visible: root.fxStatus.active && root.fxDimension() !== ""
                 width: parent.width
                 spacing: root.sp(4)
+                enabled: !root.fxApplying
+                opacity: root.fxApplying ? 0.5 : 1.0
 
                 Item {
                   width: parent.width
-                  implicitHeight: Math.max(fxStrengthLabel.implicitHeight, fxStrengthValue.implicitHeight)
+                  implicitHeight: Math.max(fxStrengthLabel.implicitHeight, fxStrengthValue.implicitHeight,
+                                            fxDimensionChooser.visible ? fxDimensionChooser.implicitHeight : 0)
+
+                  // The dimension chooser: only when the mix has more than
+                  // one effect in it, so the slider always has a subject.
+                  Segmented {
+                    id: fxDimensionChooser
+                    visible: root.fxDimensionChoices().length >= 2
+                    anchors.left: parent.left
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: Math.min(parent.width * 0.55,
+                                    root.sp(60) * Math.max(1, root.fxDimensionChoices().length) + root.sp(16))
+                    columns: Math.max(1, root.fxDimensionChoices().length)
+                    choices: root.fxDimensionChoices().map(function(d) { return { value: d.id, label: d.label } })
+                    selected: root.fxDimension()
+                    onPicked: function(value) { root.fxChosenDimension = value }
+                  }
 
                   Text {
                     id: fxStrengthLabel
+                    anchors.left: fxDimensionChooser.visible ? fxDimensionChooser.right : parent.left
+                    anchors.leftMargin: root.sp(8)
+                    anchors.right: fxStrengthValue.left
+                    anchors.rightMargin: root.sp(8)
+                    anchors.verticalCenter: parent.verticalCenter
                     textFormat: Text.PlainText
                     text: root.fxDimensionLabel()
                     color: root.barForeground
                     opacity: 0.6
+                    elide: Text.ElideRight
                     font.family: root.barFontFamily
                     font.pixelSize: root.fontCaption
                     font.bold: true
                     font.letterSpacing: 1.2
-                    anchors.left: parent.left
-                    anchors.verticalCenter: parent.verticalCenter
                   }
 
                   Text {
                     id: fxStrengthValue
+                    anchors.right: parent.right
+                    anchors.rightMargin: root.sp(6)
+                    anchors.verticalCenter: parent.verticalCenter
                     textFormat: Text.PlainText
                     text: root.fxDimensionValueText()
                     color: root.barForeground
@@ -2037,9 +2165,6 @@ Panel {
                     font.family: root.barFontFamily
                     font.pixelSize: root.fontCaption
                     font.bold: true
-                    anchors.right: parent.right
-                    anchors.rightMargin: root.sp(6)
-                    anchors.verticalCenter: parent.verticalCenter
                   }
                 }
 
@@ -2084,19 +2209,78 @@ Panel {
                   onPicked: function(value) { root.fxSetMode(value) }
                 }
 
-                Text {
+                // The bypassed apps, as chips you can take off again. The old
+                // one-line list was hidden behind a comma join, so removing
+                // one meant reading it and counting.
+                Column {
                   visible: root.fxStatus.mode === "apps"
                   width: parent.width
-                  wrapMode: Text.WordWrap
-                  textFormat: Text.PlainText
-                  text: {
-                    var ex = root.fxStatus.excluded || []
-                    return ex.length ? "Bypassed: " + ex.join(", ") : "Nothing bypassed — tap a stream's FX chip below"
+                  spacing: root.sp(4)
+
+                  Flow {
+                    id: fxBypassFlow
+                    width: parent.width
+                    spacing: root.sp(6)
+
+                    Repeater {
+                      model: root.fxStatus.excluded || []
+
+                      Rectangle {
+                        id: bypassChip
+                        required property var modelData
+                        width: bypassChipText.implicitWidth + root.sp(16)
+                        height: bypassChipText.implicitHeight + root.sp(8)
+                        radius: root.sp(7)
+                        color: bypassMouse.containsMouse ? root.hoverFill : Util.alpha(root.barForeground, 0.08)
+                        border.width: 1
+                        border.color: Util.alpha(root.barForeground, 0.25)
+                        opacity: root.fxRulesBusy ? 0.5 : 1.0
+
+                        Text {
+                          id: bypassChipText
+                          anchors.centerIn: parent
+                          textFormat: Text.PlainText
+                          text: bypassChip.modelData + "  󰅖"
+                          color: root.barForeground
+                          font.family: root.barFontFamily
+                          font.pixelSize: root.fontCaption
+                          font.bold: true
+                        }
+
+                        MouseArea {
+                          id: bypassMouse
+                          anchors.fill: parent
+                          hoverEnabled: true
+                          cursorShape: Qt.PointingHandCursor
+                          onClicked: root.fxRemoveExcluded(bypassChip.modelData)
+                        }
+                      }
+                    }
                   }
-                  color: root.barForeground
-                  opacity: 0.6
-                  font.family: root.barFontFamily
-                  font.pixelSize: root.fontCaption
+
+                  Text {
+                    visible: root.fxStatus.excluded && root.fxStatus.excluded.length === 0
+                    width: parent.width
+                    wrapMode: Text.WordWrap
+                    textFormat: Text.PlainText
+                    text: "Nothing bypassed — tap a stream's FX chip below"
+                    color: root.barForeground
+                    opacity: 0.6
+                    font.family: root.barFontFamily
+                    font.pixelSize: root.fontCaption
+                  }
+
+                  Text {
+                    visible: root.fxStatus.excluded && root.fxStatus.excluded.length > 0
+                    width: parent.width
+                    wrapMode: Text.WordWrap
+                    textFormat: Text.PlainText
+                    text: "Tap a chip to let that app through effects again."
+                    color: root.barForeground
+                    opacity: 0.6
+                    font.family: root.barFontFamily
+                    font.pixelSize: root.fontCaption
+                  }
                 }
               }
             }
@@ -2216,9 +2400,10 @@ Panel {
                   anchors.right: parent.right
                   anchors.verticalCenter: parent.verticalCenter
                   textFormat: Text.PlainText
-                  text: "scroll · keys"
-                  color: root.barForeground
-                  opacity: 0.4
+                  text: "per scroll notch · key press"
+                  // Dimmed, but at AA: the old 40% opacity came out at
+                  // 2.4:1 on the panel background.
+                  color: Qt.darker(root.barForeground, 1.4)
                   font.family: root.barFontFamily
                   font.pixelSize: root.fontCaption
                   font.letterSpacing: 0.8
@@ -3464,7 +3649,7 @@ Panel {
 
       SettingSwitch {
         width: parent.width
-        label: "Output & input mute switches"
+        label: "Output & input mute glyphs"
         checked: root.showSectionMutes
         onToggled: root.setSetting("showSectionMutes", !root.showSectionMutes)
       }

@@ -6,7 +6,7 @@ Omarchy's audio panel, with the controls it was missing — plus system-wide
 sound effects. Drop-in replacement. Follows Omarchy themes.
 
 <p>
-  <img src="assets/audiofx-panel.png" alt="The audiofx panel: OUTPUT slider and mute, playing bars, an Audio FX row in the output list, INPUT section, a pw-play app at 100% playing on Audio FX with an FX ON chip, the EFFECTS section with preset pills (3D active), a 3D strength slider at 60%, APPLY TO choices, and the volume step footer" width="360">
+  <img src="assets/audiofx-panel.png" alt="The audiofx panel: OUTPUT slider with a mute glyph, playing bars, an Audio FX row in the output list, INPUT section with its level meter, a pw-play app at 100% playing on Audio FX with an FX ON chip, the EFFECTS section with preset pills (3D active), a Loudness switch, a 3D strength slider at 60%, APPLY TO choices, and the volume step footer" width="360">
   <img src="assets/audiofx-route.png" alt="The same panel with an app's output picker open — where should it play, the option to always play it on one output, a device with its disable (power) icon, and the folded Disabled section" width="300">
 </p>
 
@@ -17,19 +17,23 @@ pickers, the per-app mixer, keyboard navigation — and it adds:
 - **Sound effects.** An EFFECTS section: **Off**, **3D** (binaural surround
   for headphones), **Bass**, **Night** and **Movie** presets with a strength
   slider, applied system-wide on a PipeWire filter-chain — no config-file
-  editing. A **LOUD** chip (0 to +6 dB) rides alongside the presets: a 120 Hz
-  high-pass plus a lookahead limiter that claws back real loudness these
-  speakers otherwise lose to their own protection DSP (validated by ear
-  2026-10-18: clearly audible at +6 dB, clean). Effects can cover
-  **Everything**, or **All except…** chosen apps (games go direct); each app
-  row gets an **FX ON / FX OFF** chip.
+  editing. A **Loudness** switch on its own row (0 to +6 dB) sits under the
+  presets: a 120 Hz high-pass plus a lookahead limiter that claws back real
+  loudness these speakers otherwise lose to their own protection DSP
+  (validated by ear 2026-10-18: clearly audible at +6 dB, clean). The strength
+  slider always says what it drives: when a mix holds more than one effect, a
+  chooser (3D · Bass · Night) picks which one the slider drives. Effects can
+  cover **Everything**, or **All except…** chosen apps (games go direct); each
+  app row gets an **FX ON / FX OFF** chip, and every bypassed app is a chip
+  you can take off again.
 - **Disable devices.** Hover an output or input and click the power icon (or
   press `d`). Disabled devices collect in a **Disabled** section at the bottom,
   folded into one line ("4 devices turned off"). Click **Show** to list them,
   then click one to turn it back on. Nothing else is interrupted. Bluetooth
   devices carry a Bluetooth mark and can be disabled too.
-- **Mute one side.** OUTPUT and INPUT each have their own switch; the one in
-  the header still mutes both.
+- **Mute one side.** OUTPUT and INPUT each have their own speaker glyph; the
+  switch in the header, labelled **MUTE** (or **MUTED** once it is off), still
+  mutes both.
 - **Choose where each app plays.** Under every app in the mixer, a
   "Playing on..." field shows its output. Click it to pick another
   (or press `r` to step through outputs). The switch beside it mutes the app.
@@ -50,7 +54,7 @@ pickers, the per-app mixer, keyboard navigation — and it adds:
 - **Make it yours.** The ⚙ in the header opens its settings: a **Compact**,
   **Normal** or **Comfortable** layout, font size, an accent colour (the
   theme's own, or any colour from its palette), and switches to hide any
-  section — playing bars, mute switches, the routing fields, the Disabled
+  section — playing bars, mute glyphs, the routing fields, the Disabled
   section, the effects section, the header info or the step footer.
 
 Changing the default output also leaves apps you routed or pinned where they
@@ -58,6 +62,7 @@ are, instead of moving every stream to the new default.
 
 ### What's new
 
+- **v0.6.0** — The panel's controls say what they are. From a design review of the stock-replacement panels: four mute controls looked alike without a word between them, the EFFECTS header mixed a status badge, a button and the pills, the strength slider drove whichever effect the preset happened to lead with, and the step hint was too faint to read. Now the header switch is captioned **MUTE** / **MUTED**; OUTPUT and INPUT mute with a speaker glyph instead of a second switch, in the accent when muted; the input level meter sits in the INPUT header (with a tooltip) instead of reading as a second slider. The EFFECTS section has one on/off idiom (the pills), **Loudness** is a switch on its own row with its level in dB, and the strength slider names its dimension — a chooser appears when a mix holds more than one effect, so Bass and Night can be edited under Movie instead of only the first. Bypassed apps are chips you can take off with one click, and the volume step hint reads "per scroll notch · key press" at AA contrast. Tests: `test/Model.test.js` (`fxDimension`, `fxDimensions`, `fxLoudText`, `withoutExcluded`), `tests/fx.test.mjs` (bypass list round trips through `fxSetExcluded` / `fxRemoveExcluded`; the dimension never resolves to loudness), and `test/Panel.test.js` (the layout pins).
 - **v0.5.4** — The INPUT list no longer offers inputs with nothing plugged in. Ported from the stock 4.6 audio panel: the panel reads `omarchy-audio-sink-availability sources` on its existing 5-second tick, and `Model.availableDevices()` drops every input whose ports all report unavailable (the input in use stays, first). The OUTPUT list already did this. Tests: `test/Model.test.js` (unplugged hidden, current kept first, unknown listed) and `test/Panel.test.js` (probe, filter and timer wiring).
 
 - **v0.5.3** — A stalled route can no longer outlive the panel's deadline and overlap the next queued change. `bin/audiofx` keeps its 2 s limit for each `pactl` / `pw-metadata` / `wpctl` call, but those limits now use `timeout --foreground`, leaving the outer `Probe.js` deadline as the operation's only process-group owner. At the outer deadline every process the run spawned is terminated with it, including a TERM-ignoring child; a healthy but stalled tool still fails at its 2 s limit instead of waiting for the outer deadline. Tests: `tests/deadline.test.mjs` (a TERM-ignoring route stub leaves 0 survivors; the per-tool 2 s limit still works). From the marketplace review, #16289.
@@ -149,7 +154,7 @@ click. From a terminal:
 | `fontSize` | `"normal"` | `"small"`, `"normal"` or `"large"`, on top of density |
 | `scrollStep` | `5` | Volume step in percent (1–25) |
 | `showPlayingBars` | `true` | Equalizer bars next to OUTPUT and each playing app |
-| `showSectionMutes` | `true` | Mute switches beside OUTPUT and INPUT |
+| `showSectionMutes` | `true` | Mute glyphs beside OUTPUT and INPUT |
 | `showRouting` | `true` | The "Playing on …" output field under each app |
 | `showDisabled` | `true` | The Disabled devices section |
 | `showHeaderInfo` | `true` | The version and GitHub link in the header |
@@ -231,8 +236,9 @@ the full state and exits 0. Details and the fault table:
   either side of a Bluetooth device turns it off.
 - A stream moved with another tool (pavucontrol, `wpctl`) keeps its pin mark.
 - Routing covers playback. Recording apps are not listed, as in the stock panel.
-- The effects section is mouse-driven (pills, slider, chips); `j/k` keyboard
-  navigation covers the stock sections.
+- The effects section is mouse-driven (pills, Loudness switch, dimension
+  chooser, slider, bypass chips); `j/k` keyboard navigation covers the stock
+  sections.
 - Games under Wine often open several unnamed streams ("audio stream #1",
   "#3"); they show as numbered rows, and a pin covers all of them.
 
@@ -242,7 +248,11 @@ the full state and exits 0. Details and the fault table:
 npm test
 ```
 
-Runs the `Model.js` unit tests with `node --test`, the probe-deadline tests
+Runs the `Model.js` unit tests with `node --test`, the `Panel.qml` structure
+pins (`test/Panel.test.js`: the effects block, the mute scopes, the engine
+notice), the effects-behaviour tests (`tests/fx.test.mjs`: QML functions run
+against a stub panel — bypass list round trips, the strength dimension), the
+probe-deadline tests
 (`tests/deadline.test.mjs`: the `timeout(1)` wrapper, a stalled helper killed
 with its descendants, no bare one-shot command left in the QML) and the helper
 tests, which drive `bin/audiofx` against stubbed `pactl`, `pw-metadata` and
