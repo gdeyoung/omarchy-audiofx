@@ -20,8 +20,9 @@
 // on the reference machine (every command answerable there is 2–25 ms warm)
 // and never below what a slow-but-recovering run needs: the engine's apply
 // waits 10 s for its sink before it rolls back, so it gets 20 s. bin/audiofx
-// bounds each of its own pactl / pw-metadata calls to 2 s; the engine does
-// not, which is exactly what the wrapper is for.
+// bounds each of its own pactl / pw-metadata calls to 2 s, with --foreground:
+// the inner limit does not create a second process group, so this outer
+// deadline owns the run and every process it spawns.
 
 var TIMEOUT = "/usr/bin/timeout"
 var KILL_AFTER_S = 1

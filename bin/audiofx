@@ -55,6 +55,23 @@ usage() {
   exit 1
 }
 
+# Probe.js starts this helper under timeout -k 1. If Bash exits on the first
+# TERM, timeout skips its group KILL and a TERM-ignoring descendant is orphaned
+# even though it stayed in the right process group. Only when timeout(1) is our
+# parent and group leader, stay alive through its 1 s KILL grace. A direct kill
+# (volume keys, a terminal) still exits normally.
+deadline_term() {
+  local pgid parent
+  pgid=$(ps -o pgid= -p $$)
+  read -r parent <"/proc/$PPID/comm"
+  if [[ $parent == timeout && $pgid -eq $PPID ]]; then
+    trap '' TERM
+    sleep 2
+  fi
+  exit 143
+}
+trap deadline_term TERM
+
 remove_entry() {
   local target=$1
   [[ -f $state_file ]] || return 0
@@ -79,12 +96,21 @@ choose_profile() {
       "off"' <<<"$card_json"
 }
 
+# Keep one 2 s limit per tool call, but leave process-group ownership to the
+# panel's outer timeout(1) (Probe.js). Without --foreground this wrapper calls
+# setpgid(0, 0), so a stalled tool can survive the outer deadline and overlap
+# the next queued route. With it, the tool stays in the outer run's group; the
+# inner limit still terminates a TERM-responsive direct child at 2 s.
+bounded() {
+  timeout --foreground 2 "$@"
+}
+
 card_json() {
-  timeout 2 pactl -f json list cards 2>/dev/null | jq -c --arg c "$1" '.[] | select(.name == $c)'
+  bounded pactl -f json list cards 2>/dev/null | jq -c --arg c "$1" '.[] | select(.name == $c)'
 }
 
 metadata_dump() {
-  timeout 2 pw-metadata 2>/dev/null
+  bounded pw-metadata 2>/dev/null
 }
 
 # id<TAB>routed-sink for every stream with a target, from a metadata dump on
@@ -143,13 +169,13 @@ stream_routes() {
 # route itself is set.
 pin_route() {
   local id=$1 app=$2 sink=$3
-  timeout 2 pw-metadata "$id" target.object "$sink" >/dev/null \
-    && timeout 2 pw-metadata "$id" "$pin_marker" "$app|$sink" >/dev/null
+  bounded pw-metadata "$id" target.object "$sink" >/dev/null \
+    && bounded pw-metadata "$id" "$pin_marker" "$app|$sink" >/dev/null
 }
 
 # id<TAB>app for every application playback stream.
 stream_apps() {
-  timeout 2 pactl -f json list sink-inputs 2>/dev/null \
+  bounded pactl -f json list sink-inputs 2>/dev/null \
     | jq -r '.[] | select(.properties["object.id"] != null and .properties["application.name"] != null)
         | "\(.properties["object.id"])\t\(.properties["application.name"])"'
 }
@@ -197,7 +223,7 @@ case $cmd in
     [[ -n $name && ( $kind == sink || $kind == source ) ]] || usage
     label=${label//[$'\t\n\r']/ }
 
-    read -r card profile_name < <(timeout 2 pactl -f json list "${kind}s" 2>/dev/null \
+    read -r card profile_name < <(bounded pactl -f json list "${kind}s" 2>/dev/null \
       | jq -r --arg n "$name" '.[] | select(.name == $n)
           | "\(.properties["device.name"] // "") \(.properties["device.profile.name"] // "")"')
     [[ -n ${card:-} ]] || { echo "No card found for $name" >&2; exit 1; }
@@ -228,7 +254,7 @@ case $cmd in
           end' <<<"$json")
     fi
 
-    timeout 2 pactl set-card-profile "$card" "$target" || exit 1
+    bounded pactl set-card-profile "$card" "$target" || exit 1
     mkdir -p "$state_dir"
     remove_entry "$name"
     printf '%s\t%s\t%s\t%s\t%s\n' "$name" "$kind" "${label:-$name}" "$card" "$part" >>"$state_file"
@@ -239,13 +265,13 @@ case $cmd in
     [[ -n $name && -f $state_file ]] || usage
     IFS=$'\t' read -r _ _ _ card part < <(awk -F'\t' -v n="$name" '$1 == n' "$state_file")
     if [[ -n ${card:-} && ${part:-} == profile:* ]]; then
-      timeout 2 pactl set-card-profile "$card" "${part#profile:}" || exit 1
+      bounded pactl set-card-profile "$card" "${part#profile:}" || exit 1
     elif [[ -n ${card:-} && -n ${part:-} ]]; then
       json=$(card_json "$card")
       active=$(jq -r '.active_profile' <<<"$json")
       want=$(jq -cn --arg a "$active" --arg p "$part" '($a | split("+") | map(select(. != "off" and . != "pro-audio"))) + [$p] | unique')
       target=$(choose_profile "$json" "$want" "$part")
-      timeout 2 pactl set-card-profile "$card" "$target" || exit 1
+      bounded pactl set-card-profile "$card" "$target" || exit 1
     fi
     remove_entry "$name"
     ;;
@@ -303,9 +329,9 @@ case $cmd in
     # Current sink comes from pactl rather than the shell's PipeWire link
     # tracking, which does not report links for stream nodes.
     routes=$(stream_routes)
-    sinks=$(timeout 2 pactl -f json list sinks 2>/dev/null | jq -c 'map({(.index | tostring): .name}) | add // {}')
+    sinks=$(bounded pactl -f json list sinks 2>/dev/null | jq -c 'map({(.index | tostring): .name}) | add // {}')
     [[ -n $sinks ]] || sinks='{}'
-    timeout 2 pactl -f json list sink-inputs 2>/dev/null \
+    bounded pactl -f json list sink-inputs 2>/dev/null \
       | jq -r --argjson sinks "$sinks" '.[]
           | select(.properties["object.id"] != null)
           | [.properties["object.id"], ($sinks[.sink | tostring] // ""),
@@ -369,10 +395,10 @@ case $cmd in
       [[ -n $id && $(marker_app "$id" "$marked_app") == "$app" ]] || continue
       if [[ $(value_of "$id" "$routes") == "$marked_sink" ]]; then
         # Keep the marker if the reset fails, so a later unpin can retry.
-        timeout 2 pw-metadata -d "$id" target.object >/dev/null || continue
-        timeout 2 pw-metadata -d "$id" target.node >/dev/null
+        bounded pw-metadata -d "$id" target.object >/dev/null || continue
+        bounded pw-metadata -d "$id" target.node >/dev/null
       fi
-      timeout 2 pw-metadata -d "$id" "$pin_marker" >/dev/null
+      bounded pw-metadata -d "$id" "$pin_marker" >/dev/null
     done <<<"$markers"
     ;;
 
@@ -385,16 +411,16 @@ case $cmd in
     [[ -n $id && -n $sink ]] || usage
     # A route set by hand is not the pin's, so it drops the marker, but only
     # once the new route is really in place.
-    timeout 2 pw-metadata "$id" target.object "$sink" >/dev/null \
-      && timeout 2 pw-metadata -d "$id" "$pin_marker" >/dev/null
+    bounded pw-metadata "$id" target.object "$sink" >/dev/null \
+      && bounded pw-metadata -d "$id" "$pin_marker" >/dev/null
     ;;
 
   unroute)
     id=${1:-}
     [[ -n $id ]] || usage
-    timeout 2 pw-metadata -d "$id" target.object >/dev/null
-    timeout 2 pw-metadata -d "$id" target.node >/dev/null
-    timeout 2 pw-metadata -d "$id" "$pin_marker" >/dev/null
+    bounded pw-metadata -d "$id" target.object >/dev/null
+    bounded pw-metadata -d "$id" target.node >/dev/null
+    bounded pw-metadata -d "$id" "$pin_marker" >/dev/null
     ;;
 
   set-default-sink)
@@ -403,12 +429,12 @@ case $cmd in
     node_id=${1:-} sink_name=${2:-}
     [[ -n $node_id && -n $sink_name ]] || usage
 
-    timeout 2 wpctl set-default "$node_id" 2>/dev/null || true
-    timeout 2 pactl set-default-sink "$sink_name" 2>/dev/null || true
+    bounded wpctl set-default "$node_id" 2>/dev/null || true
+    bounded pactl set-default-sink "$sink_name" 2>/dev/null || true
 
     routed=" $(routed_stream_ids | tr '\n' ' ') "
 
-    timeout 2 pactl -f json list sink-inputs 2>/dev/null \
+    bounded pactl -f json list sink-inputs 2>/dev/null \
       | jq -r '.[]
           | select(.properties["application.name"] != null
                    and .properties["application.name"] != "EasyEffects")
@@ -416,7 +442,7 @@ case $cmd in
       | while IFS=$'\t' read -r index object_id; do
           [[ -z $index ]] && continue
           [[ -n $object_id && $routed == *" $object_id "* ]] && continue
-          timeout 2 pactl move-sink-input "$index" "$sink_name" 2>/dev/null || true
+          bounded pactl move-sink-input "$index" "$sink_name" 2>/dev/null || true
         done
     ;;
 

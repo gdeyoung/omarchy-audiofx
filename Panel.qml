@@ -561,7 +561,9 @@ Panel {
   // Route and pin commands run one at a time, in click order, through this
   // queue: nothing is dropped, and pins and routes are re-read once each
   // command has finished rather than after a guessed delay. The helper's lock
-  // still keeps the two panel instances (one per monitor) apart.
+  // still keeps the two panel instances (one per monitor) apart. Its per-tool
+  // limits use timeout --foreground, so the outer deadline is the only process
+  // group owner and no route child outlives the queued run that started it.
   property var helperQueue: []
 
   // Set for a few seconds when a helper command exits non-zero, so a pin,
@@ -790,19 +792,20 @@ Panel {
   property int fxApplyProbeExit: -1
   property int fxRulesProbeExit: -1
   property int doctorProbeExit: -1
+  property bool doctorProbeKilled: false
   property int docsProbeExit: -1
   // The deadline behind the help view's "hit its limit" line, and the two
   // strings that view shows for a run: the Run button's label, and the line
   // under it when the last audit was killed ("" when there is nothing to say).
   readonly property int doctorProbeDeadlineMs: Probe.DEADLINE_MS.doctor
   readonly property string doctorRunLabel: doctorRunning ? "Running…" : (doctor ? "Run again" : "Run diagnostics")
-  readonly property string doctorDeadlineNotice: (doctorProbeExit === 124 || doctorProbeExit === 137)
+  readonly property string doctorDeadlineNotice: (doctorProbeExit === 124 || doctorProbeExit === 137 || doctorProbeKilled)
     ? "Diagnostics hit their " + (doctorProbeDeadlineMs / 1000) + " s limit — the audio tree is not answering. Run again."
     : ""
   property int probeFailures: 0      // non-zero exits since load
   property int probeDeadlines: 0     // of those, runs killed at their deadline
 
-  function noteProbeExit(which: string, code: int) {
+  function noteProbeExit(which: string, code: int, status) {
     if (which === "availability") root.availabilityProbeExit = code
     else if (which === "volumeSink") root.volumeSinkProbeExit = code
     else if (which === "disabled") root.disabledProbeExit = code
@@ -816,7 +819,8 @@ Panel {
     else if (which === "doctor") root.doctorProbeExit = code
     else if (which === "docs") root.docsProbeExit = code
     if (code !== 0) root.probeFailures++
-    if (code === 124 || code === 137) root.probeDeadlines++
+    if (code === 124 || code === 137 || (code === 9 && status === 1)) root.probeDeadlines++
+    if (which === "doctor") root.doctorProbeKilled = code === 9 && status === 1
   }
 
   // Every command starts under Probe.js's deadline: a stalled helper is
@@ -842,7 +846,7 @@ Panel {
     onExited: function(code, status) {
       root.fxApplying = false
       if (code !== 0) root.noteHelperExit(code)
-      root.noteProbeExit("fxStatus", code)
+      root.noteProbeExit("fxStatus", code, status)
     }
   }
 
@@ -853,7 +857,7 @@ Panel {
     stdout: StdioCollector { waitForEnd: true }
     onExited: function(code, status) {
       if (code !== 0) root.noteHelperExit(code)
-      root.noteProbeExit("fxApply", code)
+      root.noteProbeExit("fxApply", code, status)
       root.fxRefresh()
       root.resolveVolumeSink()
     }
@@ -868,7 +872,7 @@ Panel {
     onExited: function(code, status) {
       root.fxRulesBusy = false
       if (code !== 0) root.noteHelperExit(code)
-      root.noteProbeExit("fxRules", code)
+      root.noteProbeExit("fxRules", code, status)
       root.fxRefresh()
       root.resolveVolumeSink()
     }
@@ -1162,7 +1166,7 @@ Panel {
       waitForEnd: true
       onStreamFinished: root.updateSinkAvailability(text)
     }
-    onExited: function(code, status) { root.noteProbeExit("availability", code) }
+    onExited: function(code, status) { root.noteProbeExit("availability", code, status) }
   }
 
   Process {
@@ -1172,7 +1176,7 @@ Panel {
       waitForEnd: true
       onStreamFinished: root.volumeSinkName = String(text).trim()
     }
-    onExited: function(code, status) { root.noteProbeExit("volumeSink", code) }
+    onExited: function(code, status) { root.noteProbeExit("volumeSink", code, status) }
   }
 
   Timer {
@@ -1209,7 +1213,7 @@ Panel {
     // doctorRunning also clears here; see fxStatusProc.
     onExited: function(code, status) {
       root.doctorRunning = false
-      root.noteProbeExit("doctor", code)
+      root.noteProbeExit("doctor", code, status)
     }
   }
 
@@ -1217,13 +1221,14 @@ Panel {
     root.doctor = null
     root.doctorRunning = true
     root.doctorProbeExit = -1
+    root.doctorProbeKilled = false
     doctorProc.running = true
   }
 
   Process {
     id: openDocsProc
     command: Probe.wrap(Probe.DEADLINE_MS.docs, ["sh", "-c", "exec xdg-open \"$1\"", "sh", "https://github.com/gdeyoung/audiofx-engine#troubleshooting"])
-    onExited: function(code, status) { root.noteProbeExit("docs", code) }
+    onExited: function(code, status) { root.noteProbeExit("docs", code, status) }
   }
 
   readonly property var doctorResult: doctor
@@ -1235,14 +1240,14 @@ Panel {
       waitForEnd: true
       onStreamFinished: root.disabledDevices = Model.parseDisabledDevices(text)
     }
-    onExited: function(code, status) { root.noteProbeExit("disabled", code) }
+    onExited: function(code, status) { root.noteProbeExit("disabled", code, status) }
   }
 
   Process {
     id: deviceProc
-    onExited: function(exitCode) {
+    onExited: function(exitCode, exitStatus) {
       root.noteHelperExit(exitCode)
-      root.noteProbeExit("device", exitCode)
+      root.noteProbeExit("device", exitCode, exitStatus)
       root.refreshHelperState()
     }
   }
@@ -1258,14 +1263,14 @@ Panel {
       waitForEnd: true
       onStreamFinished: root.pins = Model.parsePins(text)
     }
-    onExited: function(code, status) { root.noteProbeExit("pins", code) }
+    onExited: function(code, status) { root.noteProbeExit("pins", code, status) }
   }
 
   Process {
     id: helperQueueProc
-    onExited: function(exitCode) {
+    onExited: function(exitCode, exitStatus) {
       root.noteHelperExit(exitCode)
-      root.noteProbeExit("queue", exitCode)
+      root.noteProbeExit("queue", exitCode, exitStatus)
     }
     // runningChanged fires both when a command exits and when it fails to
     // start (exited does not fire then), so the queue never stalls.
@@ -1296,7 +1301,7 @@ Panel {
       waitForEnd: true
       onStreamFinished: root.streamInfo = Model.parseStreams(text)
     }
-    onExited: function(code, status) { root.noteProbeExit("streams", code) }
+    onExited: function(code, status) { root.noteProbeExit("streams", code, status) }
   }
 
   // Re-read the metadata shortly after routing so the panel reflects what

@@ -54,6 +54,16 @@ const argv = (a) => [...a];
 const run = (argv_, opts = {}) =>
   spawnSync(argv_[0], argv_.slice(1), { encoding: "utf8", timeout: 20_000, ...opts });
 
+// Count a planted process by its own argv[0], never with pgrep -f: the latter
+// also matches shells whose command text mentions the marker. Returns PIDs so
+// a failing assertion cannot leave the stub behind.
+const markerPids = (marker) => {
+  const ps = spawnSync("/usr/bin/ps", ["-eo", "pid=,args="], { encoding: "utf8" });
+  return ps.stdout.split("\n").map((line) => line.trim().match(/^(\d+)\s+(\S+)/))
+    .filter((fields) => fields && fields[2] === marker)
+    .map((fields) => Number(fields[1]));
+};
+
 const withScript = (source, fn) => {
   const dir = mkdtempSync(path.join(tmpdir(), "audiofx-deadline-"));
   const file = path.join(dir, "probe.sh");
@@ -139,7 +149,8 @@ test("the real helper, parked in the routing lock's 30 s wait, is terminated at 
       const t0 = Date.now();
       const r = run(Probe.wrap(1000, [helper, "route", "60", "speakers"]), { env });
       const ms = Date.now() - t0;
-      assert.equal(r.status, 124, `exit ${r.status} signal ${r.signal}`);
+      assert.ok(r.status === 124 || r.signal === "SIGKILL",
+        `exit ${r.status} signal ${r.signal}`);
       assert.ok(ms < 5000, `flock -w 30 would have waited 30 s; the run took ${ms} ms`);
       // The route never ran: the lock was never granted.
       assert.doesNotMatch(readFileSync(path.join(fix, "calls.log"), "utf8"), /pw-metadata 60 /);
@@ -147,6 +158,70 @@ test("the real helper, parked in the routing lock's 30 s wait, is terminated at 
       peer.kill("SIGKILL");
     }
   });
+});
+
+test("the helper keeps its 2 s per-tool limit without waiting for the outer deadline", () => {
+  const Probe = loadProbe();
+  withStubs(({ env, fix }) => {
+    const marker = `audiofx-inner-limit-${process.pid}`;
+    env.AUDIOFX_TEST_STALL_MARKER = marker;
+    try {
+      const t0 = Date.now();
+      const r = run(Probe.wrap(5000, [helper, "route", "60", "speakers"]), { env, stdio: "ignore" });
+      const ms = Date.now() - t0;
+      assert.equal(r.status, 124, `exit ${r.status} signal ${r.signal}`);
+      assert.ok(ms >= 1900 && ms < 4000, `the inner limit is 2 s; the run took ${ms} ms`);
+      assert.match(readFileSync(path.join(fix, "stall-pid"), "utf8"), /^\d+\s+\d+\n?$/);
+      assert.deepEqual(markerPids(marker), [], "the TERM-responsive stub survived its inner limit");
+    } finally {
+      for (const pid of markerPids(marker)) {
+        try { process.kill(pid, "SIGKILL"); } catch (error) { if (error.code !== "ESRCH") throw error; }
+      }
+    }
+  });
+});
+
+test("the outer deadline owns every process a stalled route spawns", () => {
+  const Probe = loadProbe();
+  withStubs(({ env, fix }) => {
+    const marker = `audiofx-outer-owner-${process.pid}`;
+    env.AUDIOFX_TEST_STALL_MARKER = marker;
+    writeFileSync(path.join(fix, "stall-ignore-term"), "");
+    try {
+      const t0 = Date.now();
+      const r = run(Probe.wrap(1000, [helper, "route", "60", "speakers"]), { env, stdio: "ignore" });
+      const ms = Date.now() - t0;
+      assert.ok(r.status === 124 || r.status === 137 || r.signal === "SIGKILL",
+        `exit ${r.status} signal ${r.signal}: the deadline must report failure`);
+      assert.ok(ms < 5000, `deadline 1 s + 1 s grace, the run took ${ms} ms`);
+      const started = readFileSync(path.join(fix, "stall-pid"), "utf8");
+      assert.match(started, /^\d+\s+\d+\n?$/,
+        "the route never reached the stalled stub");
+      // A nested timeout(1) without --foreground calls setpgid(0, 0). Its
+      // TERM-ignoring child then survives the outer wrapper's group KILL. On
+      // v0.5.2 this assertion fails with one live marker; the fix leaves none.
+      let left = markerPids(marker);
+      for (let i = 0; i < 20 && left.length > 0; i++) {
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
+        left = markerPids(marker);
+      }
+      assert.deepEqual(left, [], `a route child outlived the outer deadline: pid(s) ${left.join(", ")}`);
+      assert.equal(Number(started.trim().split(/\s+/)[1]), r.pid,
+        "the route child must stay in the outer timeout's process group");
+    } finally {
+      for (const pid of markerPids(marker)) {
+        try { process.kill(pid, "SIGKILL"); } catch (error) { if (error.code !== "ESRCH") throw error; }
+      }
+    }
+  });
+});
+
+test("every per-tool timeout in bin/audiofx leaves the outer wrapper as the only group owner", () => {
+  const code = readFileSync(helper, "utf8").split("\n")
+    .filter((line) => !line.trimStart().startsWith("#")).join("\n");
+  assert.doesNotMatch(code, /\btimeout\s+(?!--foreground\b)[^\s&|)]/,
+    "a nested timeout without --foreground creates a second process group");
+  assert.match(code, /bounded\(\)\s*\{\s*timeout --foreground 2 "\$@"\s*\}/);
 });
 
 test("a healthy command passes through untouched: same output, same stderr, exit 0", () => {
@@ -283,6 +358,12 @@ function withStubs(fn) {
   *) echo "pactl $*" >>"$STUB/calls.log" ;;
 esac`);
   stub("pw-metadata", `if [[ $# -eq 0 ]]; then cat "$STUB/metadata.txt"; exit 0; fi
+if [[ -n \${AUDIOFX_TEST_STALL_MARKER:-} && $1 == 60 ]]; then
+  pgid=$(ps -o pgid= -p $$)
+  echo "$$ $pgid" >>"$STUB/stall-pid"
+  [[ ! -e $STUB/stall-ignore-term ]] || trap '' TERM
+  exec -a "$AUDIOFX_TEST_STALL_MARKER" /usr/bin/sleep 30
+fi
 echo "pw-metadata $*" >>"$STUB/calls.log"`);
   stub("wpctl", `echo "wpctl $*" >>"$STUB/calls.log"`);
   stub("audiofx-engine", `echo "engine $*" >>"$STUB/calls.log"
@@ -329,7 +410,7 @@ const processBlock = (panel, id) => {
   return lines.slice(start, end).join("\n");
 };
 
-test("every Process in Panel.qml runs through Probe and records its exit code", () => {
+test("every Process in Panel.qml runs through Probe and records its exit code and status", () => {
   const panel = qml("Panel.qml");
   const ids = ["fxStatusProc", "fxApplyProc", "fxRulesProc", "sinkAvailabilityProc",
     "volumeSinkProc", "doctorProc", "openDocsProc", "disabledListProc", "deviceProc",
@@ -348,9 +429,31 @@ test("every Process in Panel.qml runs through Probe and records its exit code", 
     // spacing); the implicit `exitCode` injection is deprecated and warns
     assert.match(block, /onExited: function\s*\(\w+/, `${id}: no onExited with a formal exit code`);
   }
-  // each exit code lands in the probe ledger
-  assert.equal((panel.match(/root\.noteProbeExit\("/g) || []).length, ids.length,
-    "every Process reports its exit code");
+  // Each exit code and QML exit status lands in the probe ledger.
+  assert.equal((panel.match(/root\.noteProbeExit\("[^"]+",\s*\w+,\s*\w+\)/g) || []).length, ids.length,
+    "every Process reports its exit code and status");
+  assert.match(panel, /function noteProbeExit\(which: string, code: int, status\)/);
+});
+
+test("the probe ledger counts timeout's KILL shape as a deadline", () => {
+  const panel = qml("Panel.qml");
+  const start = panel.indexOf("function noteProbeExit(");
+  assert.ok(start > 0, "noteProbeExit not found");
+  const source = panel.slice(start, panel.indexOf("\n  }", start) + 4)
+    .replace("which: string, code: int, status", "which, code, status");
+  const root = { probeFailures: 0, probeDeadlines: 0 };
+  const context = vm.createContext({ root });
+  vm.runInContext(source, context);
+  context.noteProbeExit("queue", 9, 1);
+  assert.equal(root.probeFailures, 1);
+  assert.equal(root.probeDeadlines, 1, "9 + CrashExit is a deadline, not a plain failure");
+  context.noteProbeExit("queue", 9, 0);
+  assert.equal(root.probeFailures, 2);
+  assert.equal(root.probeDeadlines, 1, "a non-crash exit 9 is not the timeout KILL shape");
+  context.noteProbeExit("queue", 124, 1);
+  assert.equal(root.probeDeadlines, 2);
+  context.noteProbeExit("doctor", 9, 1);
+  assert.equal(root.doctorProbeKilled, true, "the help view must retain the KILL shape too");
 });
 
 test("a run killed at its deadline never leaves the panel in a busy state", () => {
@@ -362,7 +465,7 @@ test("a run killed at its deadline never leaves the panel in a busy state", () =
   // doctorRunning is the help view's "Running…"; same rule.
   assert.match(processBlock(panel, "doctorProc"),
     /onExited: function\s*\(\w+[^)]*\)\s*\{\s*root\.doctorRunning = false/);
-  assert.match(panel, /function runDoctor\(\) \{[^}]*root\.doctorProbeExit = -1/);
+  assert.match(panel, /function runDoctor\(\) \{[^}]*root\.doctorProbeExit = -1[^}]*root\.doctorProbeKilled = false/);
   // fxRulesBusy and the helper queue already re-arm on process death.
   assert.match(processBlock(panel, "fxRulesProc"), /onExited: function\s*\(\w+[^)]*\)\s*\{\s*root\.fxRulesBusy = false/);
   assert.match(processBlock(panel, "helperQueueProc"), /onRunningChanged: if \(!running\)/);
@@ -372,7 +475,7 @@ test("a run killed at its deadline never leaves the panel in a busy state", () =
   const at = panel.indexOf("readonly property string doctorDeadlineNotice:");
   assert.ok(at > 0, "no doctorDeadlineNotice on the panel");
   const notice = panel.slice(at, panel.indexOf("property int probeFailures"));
-  assert.match(notice, /doctorProbeExit === 124 \|\| doctorProbeExit === 137/);
+  assert.match(notice, /doctorProbeExit === 124 \|\| doctorProbeExit === 137 \|\| doctorProbeKilled/);
   assert.match(notice, /doctorProbeDeadlineMs \/ 1000/);
   assert.match(notice, /Run again/);
   const view = panel.slice(panel.indexOf("// probe-died state"), panel.indexOf("CopyRunner { id: helpCopier }"));
