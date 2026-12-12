@@ -67,6 +67,9 @@ Panel {
 
   property var sinkAvailability: ({})
   property bool sinkAvailabilityLoaded: false
+  // Port availability for inputs: a headset microphone reports its port
+  // unavailable while nothing is plugged in (stock 4.6 behavior).
+  property var sourceAvailability: ({})
 
   // Identify true playback streams without reading node.properties here:
   // PwNode.properties is invalid until the node is bound, and reading it while
@@ -94,11 +97,7 @@ Panel {
     return list
   }
 
-  readonly property var rawAudioSources: {
-    var list = candidateSources.slice()
-    if (source && list.indexOf(source) < 0) list.unshift(source)
-    return list
-  }
+  readonly property var rawAudioSources: Model.availableDevices(candidateSources, sourceAvailability, source)
 
   readonly property var audioSinks: rawAudioSinks.length > 0 ? rawAudioSinks : cachedAudioSinks
   readonly property var audioSources: rawAudioSources.length > 0 ? rawAudioSources : cachedAudioSources
@@ -807,6 +806,7 @@ Panel {
 
   function noteProbeExit(which: string, code: int, status) {
     if (which === "availability") root.availabilityProbeExit = code
+    else if (which === "sourceAvailability") root.availabilityProbeExit = code
     else if (which === "volumeSink") root.volumeSinkProbeExit = code
     else if (which === "disabled") root.disabledProbeExit = code
     else if (which === "device") root.deviceProbeExit = code
@@ -1170,6 +1170,16 @@ Panel {
   }
 
   Process {
+    id: sourceAvailabilityProc
+    command: Probe.wrap(Probe.DEADLINE_MS.availability, ["omarchy-audio-sink-availability", "sources"])
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: root.sourceAvailability = Model.parseSinkAvailability(text)
+    }
+    onExited: function(code, status) { root.noteProbeExit("sourceAvailability", code, status) }
+  }
+
+  Process {
     id: volumeSinkProc
     command: Probe.wrap(Probe.DEADLINE_MS.volumeSink, ["omarchy-audio-output-sink"])
     stdout: StdioCollector {
@@ -1186,6 +1196,7 @@ Panel {
     triggeredOnStart: true
     onTriggered: {
       if (!sinkAvailabilityProc.running) sinkAvailabilityProc.running = true
+      if (!sourceAvailabilityProc.running) sourceAvailabilityProc.running = true
       if (!streamsProc.running) streamsProc.running = true
     }
   }

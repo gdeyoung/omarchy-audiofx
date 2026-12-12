@@ -44,6 +44,9 @@ pickers, the per-app mixer, keyboard navigation — and it adds:
   each app that is making sound, in your theme's accent colour.
 - **Pick the volume step.** 1%, 2%, 5% or 10% per scroll notch on the bar icon,
   per slider step and per `h`/`l` in the panel.
+- **Skip dead inputs.** An input with nothing plugged in, like a headset
+  microphone with an empty jack, stays out of the INPUT list. The input in
+  use is always listed.
 - **Make it yours.** The ⚙ in the header opens its settings: a **Compact**,
   **Normal** or **Comfortable** layout, font size, an accent colour (the
   theme's own, or any colour from its palette), and switches to hide any
@@ -54,6 +57,8 @@ Changing the default output also leaves apps you routed or pinned where they
 are, instead of moving every stream to the new default.
 
 ### What's new
+
+- **v0.5.4** — The INPUT list no longer offers inputs with nothing plugged in. Ported from the stock 4.6 audio panel: the panel reads `omarchy-audio-sink-availability sources` on its existing 5-second tick, and `Model.availableDevices()` drops every input whose ports all report unavailable (the input in use stays, first). The OUTPUT list already did this. Tests: `test/Model.test.js` (unplugged hidden, current kept first, unknown listed) and `test/Panel.test.js` (probe, filter and timer wiring).
 
 - **v0.5.3** — A stalled route can no longer outlive the panel's deadline and overlap the next queued change. `bin/audiofx` keeps its 2 s limit for each `pactl` / `pw-metadata` / `wpctl` call, but those limits now use `timeout --foreground`, leaving the outer `Probe.js` deadline as the operation's only process-group owner. At the outer deadline every process the run spawned is terminated with it, including a TERM-ignoring child; a healthy but stalled tool still fails at its 2 s limit instead of waiting for the outer deadline. Tests: `tests/deadline.test.mjs` (a TERM-ignoring route stub leaves 0 survivors; the per-tool 2 s limit still works). From the marketplace review, #16289.
 

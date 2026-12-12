@@ -199,3 +199,18 @@ test("doctorFaultHint maps the engine's fault strings to short fixes", () => {
   assert.equal(M.doctorFaultHint(""), "")
   assert.match(M.doctorFaultHint("something novel"), /journalctl/)
 })
+
+test("availableDevices hides unplugged devices and keeps the current one first", () => {
+  const a = { name: "alsa_out.speakers" }
+  const b = { name: "alsa_out.headset" }
+  const c = { name: "gdy_audiofx" }
+  const availability = M.parseSinkAvailability("alsa_out.speakers\t1\nalsa_out.headset\t0\n")
+  assert.deepEqual(M.availableDevices([a, b, c], availability, null), [a, c])
+  // The current device stays, first, even while its port reports unplugged.
+  assert.deepEqual(M.availableDevices([a, b, c], availability, b), [b, a, c])
+  // Unknown availability (no line) lists the device.
+  assert.deepEqual(M.availableDevices([b], {}, null), [b])
+  // A node without a name is listed: its availability cannot be known.
+  assert.deepEqual(M.availableDevices([a, { id: 7 }], availability, null), [a, { id: 7 }])
+  assert.deepEqual(M.availableDevices([], {}, null), [])
+})

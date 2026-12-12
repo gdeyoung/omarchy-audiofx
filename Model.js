@@ -34,6 +34,20 @@ function parseSinkAvailability(raw) {
   return next
 }
 
+// `availability` is parseSinkAvailability() output. A device whose ports are
+// all unplugged (a headset microphone with nothing in the jack) stays out of
+// the list; the current device always stays, first. Ported from the stock
+// 4.6 audio panel.
+function availableDevices(candidates, availability, current) {
+  var list = []
+  for (var i = 0; i < candidates.length; i++) {
+    var name = candidates[i] && candidates[i].name
+    if (!name || availability[String(name)] !== false) list.push(candidates[i])
+  }
+  if (current && list.indexOf(current) < 0) list.unshift(current)
+  return list
+}
+
 function friendlyDeviceLabel(text) {
   var label = String(text || "").trim()
   label = label.replace(/^sof-soundwire\s+/i, "")
@@ -464,6 +478,7 @@ if (typeof module !== "undefined") {
     isAudioSource: isAudioSource,
     listSnapshot: listSnapshot,
     parseSinkAvailability: parseSinkAvailability,
+    availableDevices: availableDevices,
     friendlyDeviceLabel: friendlyDeviceLabel,
     nodeProps: nodeProps,
     nodeLabel: nodeLabel,

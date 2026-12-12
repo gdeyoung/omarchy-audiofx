@@ -12,6 +12,18 @@ test("default fxStatus preset carries loud: 0", () => {
   assert.match(panel, /preset:\s*\{spatial: 0, bass: 0, night: 0, loud: 0\}/)
 })
 
+test("input list hides unplugged devices: source availability is probed and applied", () => {
+  // Probe: the stock verb with the "sources" argument, under the availability deadline.
+  assert.match(panel, /id:\s*sourceAvailabilityProc/)
+  assert.match(panel, /Probe\.wrap\(Probe\.DEADLINE_MS\.availability,\s*\["omarchy-audio-sink-availability",\s*"sources"\]\)/)
+  assert.match(panel, /onStreamFinished:\s*root\.sourceAvailability\s*=\s*Model\.parseSinkAvailability\(text\)/)
+  // Applied to the input list, with the current source kept first by the model.
+  assert.match(panel, /readonly property var rawAudioSources:\s*Model\.availableDevices\(candidateSources,\s*sourceAvailability,\s*source\)/)
+  // Refreshed on the same 5 s open-panel timer as the sink probe.
+  assert.match(panel, /if \(!sinkAvailabilityProc\.running\) sinkAvailabilityProc\.running = true\s*\n\s*if \(!sourceAvailabilityProc\.running\) sourceAvailabilityProc\.running = true/)
+  assert.match(panel, /property var sourceAvailability:\s*\(\{\}\)/)
+})
+
 test("fxSetAmount composes loud with the other dimensions", () => {
   assert.match(panel, /night: fxStatus\.preset\.night \|\| 0,\s*\n\s*loud: fxStatus\.preset\.loud \|\| 0/)
 })

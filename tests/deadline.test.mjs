@@ -413,6 +413,7 @@ const processBlock = (panel, id) => {
 test("every Process in Panel.qml runs through Probe and records its exit code and status", () => {
   const panel = qml("Panel.qml");
   const ids = ["fxStatusProc", "fxApplyProc", "fxRulesProc", "sinkAvailabilityProc",
+    "sourceAvailabilityProc",
     "volumeSinkProc", "doctorProc", "openDocsProc", "disabledListProc", "deviceProc",
     "pinsProc", "helperQueueProc", "streamsProc"];
   assert.equal((panel.match(/^\s*Process \{$/gm) || []).length, ids.length, "one entry per Process block");
